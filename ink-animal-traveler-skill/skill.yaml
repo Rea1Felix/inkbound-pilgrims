@@ -1,0 +1,5 @@
+name: "ink-animal-traveler"
+title: "Ink Animal Traveler — 黑墨小動物旅人風格（sref 1189221747）"
+description: "Reproduce the black-ink-on-white chibi animal traveler style from Midjourney --sref 1189221747 (distilled with Qwen3-VL on Colab): style spec, Midjourney and generic prompt templates, negative prompt, and verification checklist."
+category: "Media and creativity"
+include_in_prompt: true
