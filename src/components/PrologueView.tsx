@@ -32,6 +32,8 @@ export const PrologueView: React.FC<PrologueViewProps> = ({
   beats,
   cycleNumber,
   returnedNamesCount,
+  textSpeed = 'normal',
+  reducedMotion = false,
   onComplete,
   onSkip,
 }) => {
@@ -41,24 +43,27 @@ export const PrologueView: React.FC<PrologueViewProps> = ({
 
   const currentBeat = safeBeats[Math.min(beatIndex, safeBeats.length - 1)];
   const fullText = currentBeat.text;
-  const isFullyRevealed = visibleChars >= fullText.length;
+  const isInstant = textSpeed === 'instant' || reducedMotion;
+  const isFullyRevealed = isInstant || visibleChars >= fullText.length;
   const isLastBeat = beatIndex >= safeBeats.length - 1;
 
   // Typewriter reveal per beat
   useEffect(() => {
-    setVisibleChars(0);
+    setVisibleChars(isInstant ? fullText.length : 0);
     if (currentBeat.soundCue) {
       inkAudio.play(currentBeat.soundCue);
     }
-  }, [beatIndex, currentBeat.soundCue]);
+  }, [beatIndex, currentBeat.soundCue, fullText.length, isInstant]);
 
   useEffect(() => {
-    if (visibleChars >= fullText.length) return;
+    if (isInstant || visibleChars >= fullText.length) return;
+    const step = textSpeed === 'fast' ? 4 : 2;
+    const delay = textSpeed === 'fast' ? 12 : 20;
     const timer = window.setTimeout(() => {
-      setVisibleChars((c) => Math.min(fullText.length, c + 2));
-    }, 20);
+      setVisibleChars((c) => Math.min(fullText.length, c + step));
+    }, delay);
     return () => window.clearTimeout(timer);
-  }, [visibleChars, fullText]);
+  }, [visibleChars, fullText, isInstant, textSpeed]);
 
   const handleAdvance = useCallback(() => {
     inkAudio.unlock();
@@ -138,6 +143,7 @@ export const PrologueView: React.FC<PrologueViewProps> = ({
                 maxInk={TRAVELERS[portraitId].maxInk}
                 size="lg"
                 active
+                reducedMotion={reducedMotion}
                 showStageSeal={false}
               />
               <span style={{ fontSize: '0.78rem', color: 'var(--ink-pale)', letterSpacing: '0.14em' }}>

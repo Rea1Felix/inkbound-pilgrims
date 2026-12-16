@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   FACTION_META,
   FactionId,
@@ -6,14 +6,14 @@ import {
   MapNode,
   RouteMapViewProps,
 } from '../types/game';
-import { STORY_ACTS, TRAVELERS } from '../data';
+import { STORY_ACTS, TRAVELERS, getNamelessLetterStage } from '../data';
 import {
   calculateTravelInkCost,
   canUseLanternReveal,
   getReachableNodeIds,
   getScoutPreview,
 } from '../engine/mapGenerator';
-import { FadingPortrait, InkSymbol } from '../visuals';
+import { FadingPortrait, InkSymbol, NamelessLetterArt } from '../visuals';
 import { inkAudio } from '../audio/inkAudio';
 
 const FACTION_ORDER: FactionId[] = ['couriers', 'cult', 'merchants', 'monks'];
@@ -39,12 +39,25 @@ export const RouteMapView: React.FC<RouteMapViewProps> = ({
   onUseLantern,
   onOpenCampQuickView,
   onOpenCodex,
+  onOpenLetter,
   onToggleMute,
   onReturnTitle,
 }) => {
   const [hoveredNodeId, setHoveredNodeId] = useState<string | null>(null);
+  const [localLetterOpen, setLocalLetterOpen] = useState(false);
   const prevRevealedRef = useRef<Set<string>>(new Set());
   const [freshRevealedIds, setFreshRevealedIds] = useState<Set<string>>(new Set());
+  const reducedMotion = Boolean(state.settings?.reducedMotion);
+
+  const handleOpenLetter = useCallback(() => {
+    inkAudio.unlock();
+    inkAudio.play('page_turn');
+    if (onOpenLetter) {
+      onOpenLetter();
+    } else {
+      setLocalLetterOpen(true);
+    }
+  }, [onOpenLetter]);
 
   // Track newly revealed 未寫之處 nodes to play lantern-bloom animation
   useEffect(() => {
@@ -149,12 +162,15 @@ export const RouteMapView: React.FC<RouteMapViewProps> = ({
 
   // Keyboard shortcuts
   useEffect(() => {
-    if (state.showCodex) return;
+    if (state.showCodex || state.letterModalOpen || localLetterOpen) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
       if ((e.key === 'l' || e.key === 'L') && lanternStatus.canUse) {
         e.preventDefault();
         onUseLantern();
+      } else if (e.key === 'n' || e.key === 'N') {
+        e.preventDefault();
+        handleOpenLetter();
       } else if (e.key === 'c' || e.key === 'C') {
         e.preventDefault();
         onOpenCodex('travelers');
@@ -165,16 +181,30 @@ export const RouteMapView: React.FC<RouteMapViewProps> = ({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [state.showCodex, lanternStatus.canUse, onUseLantern, onOpenCodex, onToggleMute]);
+  }, [
+    state.showCodex,
+    state.letterModalOpen,
+    localLetterOpen,
+    lanternStatus.canUse,
+    onUseLantern,
+    handleOpenLetter,
+    onOpenCodex,
+    onToggleMute,
+  ]);
 
   const actInfo = STORY_ACTS[state.act];
   const returnedCount = state.meta.returnedNames.length;
+  const letterStage = getNamelessLetterStage(state.act);
+  const letterTruthRevealed =
+    state.storyFlags.includes('well_keeper_passed') ||
+    state.seenEventIds.includes('act3_well_reckoning') ||
+    currentNode?.type === 'well';
 
   return (
     <section className="route-map-view anim-fade-in" aria-label="墨途長卷地圖">
       {/* TOP HUD */}
       <header className="map-hud">
-        {/* Act, Day, Ink Reserve, Letter Ink */}
+        {/* Act, Day, Ink Reserve, Clickable Nameless Letter */}
         <div className="map-hud-group">
           <div className="map-act-badge">
             <span className="map-act-title">
@@ -196,12 +226,19 @@ export const RouteMapView: React.FC<RouteMapViewProps> = ({
             </span>
           </div>
 
-          <div className="hud-stat-chip" title="無名之信的墨跡清晰度，每日行旅皆會漸淡">
+          <button
+            type="button"
+            className="hud-stat-chip hud-stat-chip--interactive"
+            onClick={handleOpenLetter}
+            aria-label="檢閱無名之信"
+            title="檢閱無名之信 [N]：拆閱信紙檢視當前墨跡與漸現伏筆"
+          >
             <InkSymbol id="envelope" size={14} />
             <span>
               信墨 <strong>{state.letterInk}%</strong>
             </span>
-          </div>
+            <span className="ink-kbd">N</span>
+          </button>
         </div>
 
         {/* Party Ink Strip with live mini FadingPortraits */}
@@ -224,6 +261,7 @@ export const RouteMapView: React.FC<RouteMapViewProps> = ({
                   ink={tState.ink}
                   maxInk={tState.maxInk}
                   size="xs"
+                  reducedMotion={reducedMotion}
                   showStageSeal
                 />
                 <div className="hud-party-info">
@@ -283,14 +321,22 @@ export const RouteMapView: React.FC<RouteMapViewProps> = ({
             <span>補丁 {totalPatchesCount}</span>
           </button>
 
-          <div style={{ display: 'flex', gap: 6 }}>
+          <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
             <button
               type="button"
               className="ink-btn ink-btn--ghost ink-btn--sm"
               onClick={onOpenCampQuickView}
-              title="打開隨行營帳檢視編隊與補丁"
+              title="打開隨行營帳檢視編隊、羈絆共鳴與補丁"
             >
               <span>行隊</span>
+            </button>
+            <button
+              type="button"
+              className="ink-btn ink-btn--ghost ink-btn--sm"
+              onClick={() => onOpenCodex('chronicle')}
+              title="檢視本輪行旅手記"
+            >
+              <span>手記</span>
             </button>
             <button
               type="button"
@@ -302,9 +348,10 @@ export const RouteMapView: React.FC<RouteMapViewProps> = ({
             <button
               type="button"
               className="ink-btn ink-btn--ghost ink-btn--sm"
-              onClick={() => onOpenCodex('rules')}
+              onClick={() => onOpenCodex('settings')}
+              title="墨卷設定與存檔管理"
             >
-              <span>守則</span>
+              <span>設定</span>
             </button>
             <button
               type="button"
@@ -443,13 +490,14 @@ export const RouteMapView: React.FC<RouteMapViewProps> = ({
               ink={state.travelers.deng.ink}
               maxInk={state.travelers.deng.maxInk}
               size="xs"
+              reducedMotion={reducedMotion}
               showStageSeal
             />
           ) : (
             <InkSymbol id="lantern" size={28} />
           )}
 
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 3, minWidth: 0 }}>
             <div style={{ fontSize: '0.82rem', fontWeight: 700, color: 'var(--ink-deep)' }}>
               持燈照顯・未寫之處
               {lanternStatus.hiddenAheadCount > 0 && (
@@ -458,7 +506,7 @@ export const RouteMapView: React.FC<RouteMapViewProps> = ({
                 </span>
               )}
             </div>
-            <div style={{ fontSize: '0.73rem', color: 'var(--ink-pale)', maxWidth: 225 }}>
+            <div style={{ fontSize: '0.73rem', color: 'var(--ink-pale)', maxWidth: 235, lineHeight: 1.45 }}>
               {lanternStatus.canUse
                 ? `點燃燈火照散白霧，揭開隱藏捷徑（燈燃自身 ${lanternStatus.inkCost} 墨）`
                 : lanternStatus.reason}
@@ -544,6 +592,30 @@ export const RouteMapView: React.FC<RouteMapViewProps> = ({
           )}
         </div>
       </footer>
+
+      {/* Standalone fallback Nameless Letter Overlay (used only if App did not pass onOpenLetter) */}
+      {localLetterOpen && !onOpenLetter && (
+        <div
+          className="letter-modal-backdrop anim-fade-in"
+          role="dialog"
+          aria-modal="true"
+          aria-label="無名之信"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setLocalLetterOpen(false);
+          }}
+        >
+          <div className="letter-modal-shell">
+            <NamelessLetterArt
+              act={state.act}
+              letterInk={state.letterInk}
+              stage={letterStage}
+              truthRevealed={letterTruthRevealed}
+              cycleNumber={state.meta.cycleNumber}
+              onClose={() => setLocalLetterOpen(false)}
+            />
+          </div>
+        </div>
+      )}
     </section>
   );
 };

@@ -11,6 +11,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import type {
   ActiveColorEvent,
+  CombatImpactType,
   GameScreen,
   InkPaperCanvasProps,
   MapNodeType,
@@ -74,6 +75,27 @@ function ensureCanvasKeyframes(): void {
       20% { opacity: 1; transform: translate(-50%, -50%) scale(1); letter-spacing: 0.22em; visibility: visible; }
       74% { opacity: 1; transform: translate(-50%, -50%) scale(1); letter-spacing: 0.22em; visibility: visible; }
       100% { opacity: 0; transform: translate(-50%, -56%) scale(1.01); letter-spacing: 0.24em; visibility: hidden; }
+    }
+    @keyframes ip-impact-bell-ripple {
+      0% { transform: scale(0.16); opacity: 0.52; }
+      35% { opacity: 0.34; }
+      100% { transform: scale(1.32); opacity: 0; }
+    }
+    @keyframes ip-impact-lantern-pulse {
+      0% { transform: scale(0.45); opacity: 0; }
+      24% { opacity: 0.85; }
+      100% { transform: scale(1.22); opacity: 0; }
+    }
+    @keyframes ip-impact-boss-frame {
+      0% { opacity: 0.52; transform: translate3d(0, 0, 0); }
+      22% { opacity: 0.44; transform: translate3d(-4px, 2px, 0); }
+      46% { opacity: 0.32; transform: translate3d(4px, -2px, 0); }
+      72% { opacity: 0.16; transform: translate3d(-2px, 1px, 0); }
+      100% { opacity: 0; transform: translate3d(0, 0, 0); }
+    }
+    @keyframes ip-impact-boss-reduced {
+      0% { opacity: 0.36; }
+      100% { opacity: 0; }
     }
   `;
   document.head.appendChild(style);
@@ -279,10 +301,18 @@ export const InkPaperCanvas: React.FC<InkPaperCanvasProps> = ({
   colorEvent,
   colorEventBannerText = null,
   averageInkRatio = 1,
+  impactEffect = null,
+  reducedMotion = false,
   onColorEventComplete,
 }) => {
   const bgCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const fxCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const lastImpactSeqRef = useRef<number>(-1);
+
+  const [activeImpact, setActiveImpact] = useState<{
+    type: Exclude<CombatImpactType, 'none'>;
+    seq: number;
+  } | null>(null);
 
   // Keep latest props accessible inside single persistent rAF loop without recreating canvas
   const stateRef = useRef<{
@@ -294,6 +324,9 @@ export const InkPaperCanvas: React.FC<InkPaperCanvasProps> = ({
     smoothInkRatio: number;
     pointerX: number;
     pointerY: number;
+    reducedMotion: boolean;
+    bossShakeUntilTs: number;
+    bossShakeStartTs: number;
   }>({
     act,
     screen,
@@ -303,6 +336,9 @@ export const InkPaperCanvas: React.FC<InkPaperCanvasProps> = ({
     smoothInkRatio: averageInkRatio,
     pointerX: 0,
     pointerY: 0,
+    reducedMotion,
+    bossShakeUntilTs: 0,
+    bossShakeStartTs: 0,
   });
 
   stateRef.current.act = act;
@@ -310,6 +346,7 @@ export const InkPaperCanvas: React.FC<InkPaperCanvasProps> = ({
   stateRef.current.nodeType = nodeType;
   stateRef.current.colorEvent = colorEvent;
   stateRef.current.targetInkRatio = Math.max(0.08, Math.min(1, averageInkRatio));
+  stateRef.current.reducedMotion = reducedMotion;
 
   const completeCallbackRef = useRef(onColorEventComplete);
   completeCallbackRef.current = onColorEventComplete;
@@ -319,6 +356,26 @@ export const InkPaperCanvas: React.FC<InkPaperCanvasProps> = ({
   useEffect(() => {
     ensureCanvasKeyframes();
   }, []);
+
+  useEffect(() => {
+    if (!impactEffect || impactEffect.type === 'none') return;
+    if (impactEffect.seq === lastImpactSeqRef.current) return;
+    lastImpactSeqRef.current = impactEffect.seq;
+
+    const kind = impactEffect.type;
+    if (kind === 'boss_shake' && !stateRef.current.reducedMotion) {
+      const now = performance.now();
+      stateRef.current.bossShakeStartTs = now;
+      stateRef.current.bossShakeUntilTs = now + 240;
+    }
+
+    setActiveImpact({ type: kind, seq: impactEffect.seq });
+    const durMs = kind === 'boss_shake' ? 280 : kind === 'bell_wave' ? 820 : 760;
+    const timer = window.setTimeout(() => {
+      setActiveImpact((prev) => (prev && prev.seq === impactEffect.seq ? null : prev));
+    }, durMs);
+    return () => window.clearTimeout(timer);
+  }, [impactEffect]);
 
   useEffect(() => {
     if (colorEvent === 'none' || !colorEventBannerText) {
@@ -391,8 +448,8 @@ export const InkPaperCanvas: React.FC<InkPaperCanvasProps> = ({
     const startTs = performance.now();
 
     const renderFrame = (now: number) => {
-      const t = (now - startTs) * 0.001;
       const st = stateRef.current;
+      const t = st.reducedMotion ? 0 : (now - startTs) * 0.001;
 
       // Smoothly ease world whiteness based on party ink ratio
       st.smoothInkRatio += (st.targetInkRatio - st.smoothInkRatio) * 0.03;
@@ -408,16 +465,32 @@ export const InkPaperCanvas: React.FC<InkPaperCanvasProps> = ({
       const isCamp = st.screen === 'camp' || st.nodeType === 'camp' || st.screen === 'market';
       const isAct1Wind = st.act === 1 || st.nodeType === 'station' || st.nodeType === 'ruined_village';
 
-      const px = st.pointerX * 14;
-      const py = st.pointerY * 6;
+      const px = st.reducedMotion ? 0 : st.pointerX * 14;
+      const py = st.reducedMotion ? 0 : st.pointerY * 6;
+
+      // Damped 240ms boss-hit micro-shake directly on backdrop transform
+      let shakeX = 0;
+      let shakeY = 0;
+      if (!st.reducedMotion && now < st.bossShakeUntilTs) {
+        const elapsedMs = now - st.bossShakeStartTs;
+        const p = Math.max(0, Math.min(1, elapsedMs / 240));
+        const damp = (1 - p) * (1 - p);
+        shakeX = Math.sin(elapsedMs * 0.085) * 4.5 * damp;
+        shakeY = Math.cos(elapsedMs * 0.11) * 2.8 * damp;
+      }
+
+      ctx.save();
+      if (shakeX !== 0 || shakeY !== 0) {
+        ctx.translate(shakeX, shakeY);
+      }
 
       // 1. Tactile Xuan Rice-Paper Base
       if (paperPattern) {
         ctx.fillStyle = paperPattern;
-        ctx.fillRect(0, 0, width, height);
+        ctx.fillRect(-10, -10, width + 20, height + 20);
       } else {
         ctx.fillStyle = '#faf8f3';
-        ctx.fillRect(0, 0, width, height);
+        ctx.fillRect(-10, -10, width + 20, height + 20);
       }
 
       // Fade toward stark pure white paper when party ink is dangerously low
@@ -651,10 +724,20 @@ export const InkPaperCanvas: React.FC<InkPaperCanvasProps> = ({
       }
 
       // 6. Drifting Ink Motes & Occasional Tumbling Undelivered Letter Slips
-      const windSpeed = isCult ? 1.8 : isAct1Wind ? 1.25 : isCamp ? 0.55 : 0.9;
+      const windSpeed = st.reducedMotion
+        ? 0.08
+        : isCult
+        ? 1.8
+        : isAct1Wind
+        ? 1.25
+        : isCamp
+        ? 0.55
+        : 0.9;
       motes.forEach((m) => {
-        m.x += m.vx * windSpeed + Math.sin(t * 0.6 + m.phase) * 0.14;
-        m.y += isCamp ? m.vy * 1.6 : m.vy + Math.cos(t * 0.5 + m.phase) * 0.08;
+        if (!st.reducedMotion) {
+          m.x += m.vx * windSpeed + Math.sin(t * 0.6 + m.phase) * 0.14;
+          m.y += isCamp ? m.vy * 1.6 : m.vy + Math.cos(t * 0.5 + m.phase) * 0.08;
+        }
 
         if (m.x > width + 24) m.x = -20;
         if (m.x < -24) m.x = width + 20;
@@ -664,10 +747,12 @@ export const InkPaperCanvas: React.FC<InkPaperCanvasProps> = ({
         const a = m.alpha * inkDensity;
         if (m.isLetterSlip && isAct1Wind && !isWell) {
           // Tiny tumbling white xuan-paper letter slip outlined in thin ink
-          m.rot = (m.rot ?? 0) + (m.vRot ?? 0.008);
+          if (!st.reducedMotion) {
+            m.rot = (m.rot ?? 0) + (m.vRot ?? 0.008);
+          }
           ctx.save();
           ctx.translate(m.x, m.y);
-          ctx.rotate(m.rot);
+          ctx.rotate(m.rot ?? 0);
           ctx.fillStyle = `rgba(250,248,243,${(a * 2.2).toFixed(3)})`;
           ctx.strokeStyle = `rgba(17,17,17,${(a * 1.15).toFixed(3)})`;
           ctx.lineWidth = 0.85;
@@ -681,6 +766,8 @@ export const InkPaperCanvas: React.FC<InkPaperCanvasProps> = ({
           ctx.fill();
         }
       });
+
+      ctx.restore();
 
       rafId = window.requestAnimationFrame(renderFrame);
     };
@@ -947,6 +1034,75 @@ export const InkPaperCanvas: React.FC<InkPaperCanvasProps> = ({
           zIndex: 0,
         }}
       />
+
+      {/* Lightweight transient monochrome combat kinesthetics overlay (unmounts when idle) */}
+      {activeImpact && (
+        <div
+          key={`impact-${activeImpact.seq}`}
+          aria-hidden="true"
+          data-combat-impact={activeImpact.type}
+          style={{
+            position: 'fixed',
+            inset: 0,
+            pointerEvents: 'none',
+            zIndex: 55,
+            overflow: 'hidden',
+          }}
+        >
+          {activeImpact.type === 'bell_wave' && (
+            <svg
+              viewBox="0 0 1000 1000"
+              preserveAspectRatio="xMidYMid slice"
+              style={{ width: '100%', height: '100%', display: 'block' }}
+            >
+              {(reducedMotion ? [0] : [0, 0.14, 0.28]).map((delay, idx) => (
+                <circle
+                  key={idx}
+                  cx="500"
+                  cy="480"
+                  r={320 + idx * 35}
+                  fill="none"
+                  stroke="#111111"
+                  strokeWidth={2.4 - idx * 0.55}
+                  strokeDasharray={idx === 1 ? '18 10 6 10' : idx === 2 ? '8 12' : undefined}
+                  style={{
+                    transformOrigin: '500px 480px',
+                    animation: `ip-impact-bell-ripple 760ms cubic-bezier(0.16, 1, 0.3, 1) ${delay}s forwards`,
+                  }}
+                />
+              ))}
+            </svg>
+          )}
+
+          {activeImpact.type === 'lantern_flash' && (
+            <div
+              style={{
+                position: 'absolute',
+                inset: '-10%',
+                borderRadius: '50%',
+                background:
+                  'radial-gradient(circle at 50% 48%, rgba(255, 255, 255, 0.78) 0%, rgba(250, 248, 243, 0.42) 38%, rgba(250, 248, 243, 0) 72%)',
+                boxShadow: 'inset 0 0 0 1.5px rgba(17, 17, 17, 0.16)',
+                animation: `ip-impact-lantern-pulse ${reducedMotion ? 360 : 700}ms ease-out forwards`,
+              }}
+            />
+          )}
+
+          {activeImpact.type === 'boss_shake' && (
+            <div
+              style={{
+                position: 'absolute',
+                inset: 0,
+                boxShadow: 'inset 0 0 90px rgba(17, 17, 17, 0.36)',
+                border: '2px solid rgba(17, 17, 17, 0.22)',
+                animation: reducedMotion
+                  ? 'ip-impact-boss-reduced 220ms ease-out forwards'
+                  : 'ip-impact-boss-frame 240ms ease-out forwards',
+              }}
+            />
+          )}
+        </div>
+      )}
 
       {/* Elevated Sacred Color Cinema overlay (STRICTLY ONLY for gold_return or green_sprout) */}
       {colorEvent !== 'none' && (

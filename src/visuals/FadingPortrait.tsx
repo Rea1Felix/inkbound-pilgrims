@@ -11,14 +11,15 @@ import React, { useEffect, useId, useMemo } from 'react';
 import {
   FADING_STAGE_META,
   TRAVELER_PORTRAIT_PATHS,
+  resolveAssetUrl,
   type CombatVfxEvent,
   type FadingPortraitProps,
   type FadingStage,
   type TravelerId,
 } from '../types/game';
 
-/** Calibrated face center & eye positions (% of uncropped 2:3 character illustration) */
-interface PortraitCalibration {
+/** Calibrated face center & eye positions (% of uncropped 2:3 896x1344 character illustration) */
+export interface PortraitCalibration {
   faceX: number;
   faceY: number;
   faceR: number;
@@ -26,100 +27,98 @@ interface PortraitCalibration {
   darkFace?: boolean; // Jiao has white dot-eyes inside a black furry head
 }
 
-const PORTRAIT_CALIBRATION: Record<TravelerId, PortraitCalibration> = {
+export const PORTRAIT_CALIBRATION: Record<TravelerId, PortraitCalibration> = {
   ling: {
-    faceX: 54,
-    faceY: 46,
-    faceR: 12.5,
+    faceX: 54.6,
+    faceY: 46.2,
+    faceR: 11.8,
     eyes: [
-      { x: 52.0, y: 46.5, r: 1.3 },
-      { x: 58.6, y: 46.0, r: 1.2 },
+      { x: 52.2, y: 46.7, r: 1.25 },
+      { x: 58.5, y: 46.2, r: 1.15 },
     ],
   },
   yu: {
-    faceX: 46.5,
-    faceY: 46.8,
-    faceR: 12.5,
+    faceX: 46.0,
+    faceY: 46.5,
+    faceR: 12.2,
     eyes: [
-      { x: 41.6, y: 46.6, r: 1.2 },
-      { x: 50.2, y: 46.3, r: 1.25 },
+      { x: 41.8, y: 46.6, r: 1.15 },
+      { x: 50.4, y: 46.4, r: 1.2 },
     ],
   },
   yuan: {
-    faceX: 45,
-    faceY: 47.2,
-    faceR: 12.0,
+    faceX: 44.6,
+    faceY: 47.4,
+    faceR: 11.6,
     eyes: [
-      { x: 40.5, y: 47.5, r: 1.15 },
-      { x: 47.8, y: 47.5, r: 1.25 },
+      { x: 41.0, y: 47.6, r: 1.1 },
+      { x: 48.0, y: 47.7, r: 1.2 },
     ],
   },
   haiweng: {
-    faceX: 47,
-    faceY: 47.2,
-    faceR: 11.5,
+    faceX: 47.0,
+    faceY: 47.1,
+    faceR: 11.2,
     eyes: [
-      { x: 43.8, y: 47.4, r: 1.15 },
-      { x: 50.2, y: 46.8, r: 1.25 },
+      { x: 43.8, y: 47.3, r: 1.1 },
+      { x: 50.4, y: 46.8, r: 1.2 },
     ],
   },
   tuo: {
     faceX: 46.2,
-    faceY: 52.0,
-    faceR: 11.5,
+    faceY: 52.6,
+    faceR: 11.2,
     eyes: [
-      { x: 41.2, y: 52.4, r: 1.2 },
-      { x: 50.8, y: 52.8, r: 1.25 },
+      { x: 41.4, y: 52.7, r: 1.15 },
+      { x: 50.8, y: 52.8, r: 1.2 },
     ],
   },
   ying: {
-    faceX: 54.8,
-    faceY: 42.6,
-    faceR: 10.5,
-    eyes: [{ x: 54.8, y: 42.4, r: 1.25 }],
+    faceX: 54.6,
+    faceY: 42.5,
+    faceR: 10.2,
+    eyes: [{ x: 54.6, y: 42.4, r: 1.2 }],
   },
   shou: {
-    faceX: 47.5,
-    faceY: 46.8,
-    faceR: 13.0,
+    faceX: 47.2,
+    faceY: 47.6,
+    faceR: 12.8,
     eyes: [
-      { x: 42.4, y: 48.8, r: 1.4 },
-      { x: 51.4, y: 47.6, r: 1.5 },
+      { x: 42.6, y: 48.6, r: 1.25 },
+      { x: 51.6, y: 47.5, r: 1.3 },
     ],
   },
   deng: {
-    faceX: 53.5,
+    faceX: 53.2,
     faceY: 47.0,
-    faceR: 10.8,
-    eyes: [
-      { x: 52.2, y: 47.1, r: 1.25 },
-      { x: 57.6, y: 47.5, r: 1.1 },
-    ],
+    faceR: 10.4,
+    // Side-profile rabbit facing right: single visible eye (no floating dot on muzzle)
+    eyes: [{ x: 52.3, y: 47.1, r: 1.2 }],
   },
   zhou: {
-    faceX: 54.5,
-    faceY: 49.5,
-    faceR: 11.8,
+    faceX: 54.8,
+    faceY: 50.0,
+    faceR: 11.5,
     eyes: [
-      { x: 50.6, y: 49.4, r: 1.25 },
-      { x: 60.4, y: 51.0, r: 1.2 },
+      { x: 50.6, y: 49.7, r: 1.2 },
+      { x: 60.1, y: 51.0, r: 1.15 },
     ],
   },
   jiao: {
-    faceX: 53.5,
+    faceX: 53.6,
     faceY: 46.2,
-    faceR: 11.5,
+    faceR: 11.4,
     eyes: [
-      { x: 49.8, y: 46.2, r: 1.25 },
-      { x: 57.6, y: 46.2, r: 1.25 },
+      { x: 49.8, y: 46.3, r: 1.2 },
+      { x: 57.7, y: 46.3, r: 1.2 },
     ],
     darkFace: true,
   },
   zhong: {
-    faceX: 41.8,
-    faceY: 44.8,
-    faceR: 10.5,
-    eyes: [{ x: 42.0, y: 44.8, r: 1.25 }],
+    faceX: 41.6,
+    faceY: 44.5,
+    faceR: 10.2,
+    eyes: [{ x: 41.9, y: 44.6, r: 1.2 }],
   },
 };
 
@@ -216,12 +215,12 @@ export function computeFadingStage(ink: number, maxInk: number): FadingStage {
 }
 
 const MOTE_SEEDS = [
-  { left: '34%', top: '42%', delay: '0s', dur: '3.2s', mx: '-8px', sz: 3 },
-  { left: '62%', top: '38%', delay: '0.9s', dur: '3.8s', mx: '10px', sz: 2.5 },
-  { left: '48%', top: '56%', delay: '1.6s', dur: '2.9s', mx: '-5px', sz: 2.8 },
-  { left: '57%', top: '64%', delay: '0.4s', dur: '3.5s', mx: '7px', sz: 2.2 },
-  { left: '38%', top: '60%', delay: '2.1s', dur: '3.1s', mx: '-9px', sz: 2.4 },
-  { left: '52%', top: '35%', delay: '1.2s', dur: '4.0s', mx: '4px', sz: 2.0 },
+  { left: '16%', top: '58%', delay: '0s', dur: '3.4s', mx: '-7px', sz: 2.2 },
+  { left: '82%', top: '54%', delay: '0.9s', dur: '3.9s', mx: '8px', sz: 2.0 },
+  { left: '22%', top: '72%', delay: '1.6s', dur: '3.1s', mx: '-5px', sz: 2.1 },
+  { left: '76%', top: '70%', delay: '0.4s', dur: '3.6s', mx: '6px', sz: 1.9 },
+  { left: '28%', top: '78%', delay: '2.1s', dur: '3.3s', mx: '-6px', sz: 1.8 },
+  { left: '71%', top: '76%', delay: '1.2s', dur: '4.1s', mx: '5px', sz: 1.8 },
 ];
 
 const SPLASH_VECTORS = [
@@ -435,6 +434,8 @@ export const FadingPortrait: React.FC<FadingPortraitProps> = ({
   maxInk,
   size = 'md',
   active = false,
+  unmet = false,
+  reducedMotion = false,
   vfx = null,
   showStageSeal = false,
   flipHorizontal = false,
@@ -450,47 +451,69 @@ export const FadingPortrait: React.FC<FadingPortraitProps> = ({
   const stage = computeFadingStage(ink, maxInk);
   const cfg = SIZE_CONFIG[size];
   const cal = PORTRAIT_CALIBRATION[travelerId];
-  const src = TRAVELER_PORTRAIT_PATHS[travelerId];
+  const src = resolveAssetUrl(TRAVELER_PORTRAIT_PATHS[travelerId]);
   const stageMeta = FADING_STAGE_META[stage];
 
   const filterAlphaId = `ip-ink-alpha-${uid}`;
   const filterPaleId = `ip-ink-pale-${uid}`;
   const filterMissingId = `ip-ink-missing-${uid}`;
   const filterOutlineId = `ip-ink-outline-${uid}`;
+  const filterUnmetId = `ip-ink-unmet-${uid}`;
 
-  const activeFilterUrl =
-    stage === 'vivid'
-      ? `url(#${filterAlphaId})`
-      : stage === 'pale'
-      ? `url(#${filterPaleId})`
-      : stage === 'missing'
-      ? `url(#${filterMissingId})`
-      : `url(#${filterOutlineId})`;
+  const activeFilterUrl = unmet
+    ? `url(#${filterUnmetId})`
+    : stage === 'vivid'
+    ? `url(#${filterAlphaId})`
+    : stage === 'pale'
+    ? `url(#${filterPaleId})`
+    : stage === 'missing'
+    ? `url(#${filterMissingId})`
+    : `url(#${filterOutlineId})`;
 
-  const isHurtVfx = vfx && (vfx.kind === 'hurt' || vfx.kind === 'slash' || vfx.kind === 'curse');
-  const stageOpacity =
-    stage === 'vivid'
-      ? 1
-      : stage === 'pale'
-      ? 0.72
-      : stage === 'missing'
-      ? 0.56
-      : stage === 'outline'
-      ? 0.78
-      : 0.19;
+  const isHurtVfx =
+    !reducedMotion &&
+    Boolean(vfx && (vfx.kind === 'hurt' || vfx.kind === 'slash' || vfx.kind === 'curse'));
+
+  const stageOpacity = unmet
+    ? 0.42
+    : stage === 'vivid'
+    ? 1
+    : stage === 'pale'
+    ? 0.72
+    : stage === 'missing'
+    ? 0.56
+    : stage === 'outline'
+    ? 0.78
+    : 0.19;
 
   const imgLeft = (cfg.boxW - cfg.imgW) / 2;
   const imgTop = cfg.boxH / 2 - cfg.imgH * cfg.focusY;
 
-  const showMotes = (stage === 'pale' || stage === 'missing' || stage === 'outline') && size !== 'xs';
-  const showFaceErasure = stage === 'missing';
-  const showOutlineEyes = stage === 'outline' || stage === 'white';
+  const showMotes =
+    !unmet &&
+    !reducedMotion &&
+    (stage === 'pale' || stage === 'missing' || stage === 'outline') &&
+    size !== 'xs' &&
+    size !== 'sm';
+  const showFaceErasure = !unmet && stage === 'missing';
+  const showOutlineEyes = !unmet && (stage === 'outline' || stage === 'white');
+
+  const motionAnimation = reducedMotion
+    ? undefined
+    : unmet
+    ? undefined
+    : stage === 'outline'
+    ? 'ip-ghost-tremble 0.42s steps(2, end) infinite'
+    : stage === 'white'
+    ? 'ip-ghost-tremble 1.6s ease-in-out infinite'
+    : 'ip-breathe 4.2s ease-in-out infinite';
 
   return (
     <div
-      className={`ip-fading-portrait ip-stage-${stage} ${active ? 'ip-portrait-active' : ''} ${className}`.trim()}
+      className={`ip-fading-portrait ip-stage-${stage} ${unmet ? 'ip-portrait-unmet' : ''} ${active ? 'ip-portrait-active' : ''} ${className}`.trim()}
       data-traveler={travelerId}
       data-fading-stage={stage}
+      data-unmet={unmet ? 'true' : undefined}
       style={{
         position: 'relative',
         width: cfg.boxW,
@@ -523,6 +546,21 @@ export const FadingPortrait: React.FC<FadingPortraitProps> = ({
                 -0.36 -0.36 -0.36 0 1.04
               "
             />
+          </filter>
+
+          {/* Unmet Codex Silhouette: Serene misty ink wash without harsh face erasure or floating dots */}
+          <filter id={filterUnmetId} colorInterpolationFilters="sRGB" x="-6%" y="-6%" width="112%" height="112%">
+            <feColorMatrix
+              type="matrix"
+              values="
+                0 0 0 0 0.14
+                0 0 0 0 0.14
+                0 0 0 0 0.14
+                -0.33 -0.33 -0.33 0 0.94
+              "
+              result="sil"
+            />
+            <feGaussianBlur in="sil" stdDeviation="0.45" />
           </filter>
 
           {/* Stage 1 (pale / 淡): Washed charcoal ink, thinned dry-brush density */}
@@ -594,15 +632,10 @@ export const FadingPortrait: React.FC<FadingPortraitProps> = ({
           style={{
             position: 'absolute',
             inset: 0,
-            animation:
-              stage === 'outline'
-                ? 'ip-ghost-tremble 0.42s steps(2, end) infinite'
-                : stage === 'white'
-                ? 'ip-ghost-tremble 1.6s ease-in-out infinite'
-                : 'ip-breathe 4.2s ease-in-out infinite',
+            animation: motionAnimation,
           }}
         >
-          {/* Shared 2:3 image coordinate space (aligns face veil & eyes identically at every size + flip) */}
+          {/* Exact 2:3 image coordinate space (aligns face veil & eyes identically at every size + flip) */}
           <div
             style={{
               position: 'absolute',
@@ -622,10 +655,10 @@ export const FadingPortrait: React.FC<FadingPortraitProps> = ({
                 width: '100%',
                 height: '100%',
                 display: 'block',
-                objectFit: 'contain',
+                objectFit: 'fill',
                 opacity: stageOpacity,
                 filter:
-                  stage === 'white'
+                  !unmet && stage === 'white'
                     ? `${activeFilterUrl} blur(0.45px)`
                     : activeFilterUrl,
                 transition: 'opacity 0.55s ease, filter 0.45s ease',
@@ -650,10 +683,11 @@ export const FadingPortrait: React.FC<FadingPortraitProps> = ({
               />
             )}
 
-            {/* Stage 3 & 4 (輪 / 白): Haunting pinpoint dot-eyes lingering inside the hollow outline */}
+            {/* Stage 3 & 4 (輪 / 白): Haunting pinpoint dot-eyes aligned 1:1 with exact 2:3 image coordinates */}
             {showOutlineEyes && (
               <svg
                 viewBox="0 0 100 150"
+                preserveAspectRatio="none"
                 aria-hidden="true"
                 style={{
                   position: 'absolute',
@@ -661,26 +695,28 @@ export const FadingPortrait: React.FC<FadingPortraitProps> = ({
                   width: '100%',
                   height: '100%',
                   pointerEvents: 'none',
-                  opacity: stage === 'white' ? 0.28 : 0.92,
+                  opacity: stage === 'white' ? 0.3 : 0.94,
                 }}
               >
                 {cal.eyes.map((eye, idx) => {
                   const cx = eye.x;
                   const cy = eye.y * 1.5;
-                  const r = (eye.r ?? 1.25) * (size === 'xs' ? 1.25 : 1.0);
+                  const sizeScale = size === 'xs' ? 1.22 : size === 'sm' ? 1.06 : 1.0;
+                  const r = (eye.r ?? 1.2) * sizeScale;
                   return (
                     <g
                       key={idx}
                       style={{
-                        transformOrigin: `${cx}px ${cy}px`,
-                        animation: 'ip-eye-pulse 2.4s ease-in-out infinite',
+                        transformBox: 'fill-box',
+                        transformOrigin: 'center',
+                        animation: reducedMotion ? undefined : 'ip-eye-pulse 2.4s ease-in-out infinite',
                       }}
                     >
                       <circle
                         cx={cx}
                         cy={cy}
-                        r={r * 2.1}
-                        fill={cal.darkFace ? 'rgba(17,17,17,0.22)' : 'rgba(250,248,243,0.88)'}
+                        r={r * 1.95}
+                        fill={cal.darkFace ? 'rgba(17,17,17,0.24)' : 'rgba(250,248,243,0.9)'}
                       />
                       <circle
                         cx={cx}
@@ -688,7 +724,7 @@ export const FadingPortrait: React.FC<FadingPortraitProps> = ({
                         r={r}
                         fill={cal.darkFace ? '#faf8f3' : '#111111'}
                         stroke="#111111"
-                        strokeWidth={cal.darkFace ? 0.6 : 0}
+                        strokeWidth={cal.darkFace ? 0.55 : 0}
                       />
                     </g>
                   );
@@ -698,7 +734,21 @@ export const FadingPortrait: React.FC<FadingPortraitProps> = ({
           </div>
         </div>
 
-        {/* Drifting ink specks lifting off portrait as memory evaporates */}
+        {/* Unmet Codex atmospheric xuan-paper bottom mist veil */}
+        {unmet && (
+          <div
+            aria-hidden="true"
+            style={{
+              position: 'absolute',
+              inset: 0,
+              pointerEvents: 'none',
+              background:
+                'linear-gradient(180deg, rgba(250,248,243,0.08) 0%, rgba(250,248,243,0) 44%, rgba(250,248,243,0.52) 86%, rgba(250,248,243,0.88) 100%)',
+            }}
+          />
+        )}
+
+        {/* Drifting ink specks rising off the outer cloak perimeter as memory evaporates */}
         {showMotes &&
           MOTE_SEEDS.slice(0, stage === 'pale' ? 4 : 6).map((m, idx) => (
             <span
@@ -712,7 +762,7 @@ export const FadingPortrait: React.FC<FadingPortraitProps> = ({
                   width: m.sz,
                   height: m.sz,
                   borderRadius: '50%',
-                  backgroundColor: '#1a1a1a',
+                  backgroundColor: 'rgba(20, 20, 20, 0.42)',
                   pointerEvents: 'none',
                   '--mx': m.mx,
                   animation: `ip-mote-rise ${m.dur} ease-out ${m.delay} infinite`,

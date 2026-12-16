@@ -7,17 +7,19 @@ import {
   FADING_STAGE_META,
   InkSymbolId,
   SkillDefinition,
+  SkillPreviewResult,
   SkillTargetType,
   TravelerId,
 } from '../types/game';
 import { TRAVELERS } from '../data';
 import {
   DEFAULT_FEED_INK_AMOUNT,
+  getActiveSynergies,
   getFadingModifiers,
   getFadingStage,
   previewFeedInkOutcome,
   previewSkillOutcome,
-} from '../engine/combatEngine';
+} from '../engine';
 import { EnemyInkArt, FadingPortrait, InkSymbol } from '../visuals';
 import { inkAudio } from '../audio/inkAudio';
 
@@ -79,13 +81,15 @@ export const CombatView: React.FC<CombatViewProps> = ({
   onSkipTurn,
   onFinishCombat,
   onFadedDefeat,
+  onTriggerImpact,
 }) => {
   const combat = state.combat;
+  const reducedMotion = Boolean(state.settings?.reducedMotion);
   const [selectedEnemyId, setSelectedEnemyId] = useState<string | null>(null);
   const [pendingAllySkill, setPendingAllySkill] = useState<SkillDefinition | null>(null);
-  const [hoveredInkCost, setHoveredInkCost] = useState<number>(0);
+  const [hoveredSkill, setHoveredSkill] = useState<SkillDefinition | null>(null);
   const [hoveringFeed, setHoveringFeed] = useState<boolean>(false);
-  const logEndRef = useRef<HTMLDivElement | null>(null);
+  const logContainerRef = useRef<HTMLElement | null>(null);
 
   const livingEnemies = useMemo(
     () => (combat ? combat.enemies.filter((e) => !e.defeated && !e.pacified) : []),
@@ -104,16 +108,18 @@ export const CombatView: React.FC<CombatViewProps> = ({
     }
   }, [combat, livingEnemies, selectedEnemyId]);
 
-  // Clear pending ally target mode when active turn changes
+  // Clear pending ally target mode & hover previews when active turn changes
   useEffect(() => {
     setPendingAllySkill(null);
-    setHoveredInkCost(0);
+    setHoveredSkill(null);
     setHoveringFeed(false);
   }, [combat?.activeTravelerIndex, combat?.turn, combat?.phase]);
 
-  // Auto-scroll combat log
+  // Auto-scroll ONLY the combat log container directly (never scroll outer combat-stage on mobile)
   useEffect(() => {
-    logEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    const el = logContainerRef.current;
+    if (!el) return;
+    el.scrollTop = el.scrollHeight;
   }, [combat?.log.length]);
 
   const activeTravelerId: TravelerId | null = useMemo(() => {
@@ -145,21 +151,61 @@ export const CombatView: React.FC<CombatViewProps> = ({
     );
   }, [combat, selectedEnemyId, livingEnemies]);
 
+  const activeSynergies = useMemo(
+    () => (combat ? getActiveSynergies(state.activePartyIds, state.travelers, combat) : []),
+    [state.activePartyIds, state.travelers, combat]
+  );
+
   const feedPreview = useMemo(() => {
     if (!combat || !activeTraveler || !selectedEnemy) return null;
     return previewFeedInkOutcome(activeTraveler, selectedEnemy, combat, DEFAULT_FEED_INK_AMOUNT);
   }, [combat, activeTraveler, selectedEnemy]);
 
+  const hoveredSkillPreview = useMemo(() => {
+    if (!combat || !activeTraveler || !hoveredSkill) return null;
+    return previewSkillOutcome(
+      hoveredSkill,
+      activeTraveler,
+      combat,
+      selectedEnemy ?? undefined,
+      state.activePartyIds,
+      state.travelers
+    );
+  }, [combat, activeTraveler, hoveredSkill, selectedEnemy, state.activePartyIds, state.travelers]);
+
+  const hoveredInkCost = useMemo(() => {
+    if (hoveringFeed && feedPreview?.canFeed) return feedPreview.inkCost;
+    if (hoveredSkillPreview?.canCast) return hoveredSkillPreview.inkCost;
+    return 0;
+  }, [hoveringFeed, feedPreview, hoveredSkillPreview]);
+
   const handleActivateSkill = useCallback(
     (skill: SkillDefinition) => {
       if (!combat || !activeTraveler || !activeTravelerId || combat.phase !== 'player_turn') return;
-      const preview = previewSkillOutcome(skill, activeTraveler, combat);
+      const preview = previewSkillOutcome(
+        skill,
+        activeTraveler,
+        combat,
+        selectedEnemy ?? undefined,
+        state.activePartyIds,
+        state.travelers
+      );
       if (!preview.canCast) return;
 
       if (skill.targetType === 'single_ally') {
         inkAudio.play('brush');
         setPendingAllySkill((prev) => (prev?.id === skill.id ? null : skill));
         return;
+      }
+
+      // Subtle screen shake for non-boss heavy bursts (bell/lantern/boss handled in store)
+      if (
+        !combat.isBoss &&
+        skill.type !== 'bell' &&
+        skill.type !== 'lantern' &&
+        (skill.effects.damage ?? 0) >= 14
+      ) {
+        onTriggerImpact?.('boss_shake');
       }
 
       if (skill.targetType === 'single_enemy') {
@@ -170,7 +216,16 @@ export const CombatView: React.FC<CombatViewProps> = ({
 
       onCastSkill(activeTravelerId, skill, activeTravelerId);
     },
-    [combat, activeTraveler, activeTravelerId, selectedEnemy, onCastSkill]
+    [
+      combat,
+      activeTraveler,
+      activeTravelerId,
+      selectedEnemy,
+      state.activePartyIds,
+      state.travelers,
+      onCastSkill,
+      onTriggerImpact,
+    ]
   );
 
   const handleChooseAllyTarget = useCallback(
@@ -185,8 +240,11 @@ export const CombatView: React.FC<CombatViewProps> = ({
   const handleFeedInk = useCallback(() => {
     if (!activeTravelerId || !selectedEnemy || !feedPreview?.canFeed) return;
     setPendingAllySkill(null);
+    if (feedPreview.willPacify) {
+      onTriggerImpact?.('bell_wave');
+    }
     onFeedInk(activeTravelerId, selectedEnemy.instanceId);
-  }, [activeTravelerId, selectedEnemy, feedPreview, onFeedInk]);
+  }, [activeTravelerId, selectedEnemy, feedPreview, onFeedInk, onTriggerImpact]);
 
   // Keyboard shortcuts: 1-3 skills, 4 feed ink, 5 skip, Tab cycle target, Esc cancel ally target, Enter finish summary
   useEffect(() => {
@@ -277,7 +335,33 @@ export const CombatView: React.FC<CombatViewProps> = ({
           </span>
         </div>
 
-        <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+          {activeSynergies.length > 0 && (
+            <div className="combat-synergy-strip" aria-label="生效中之旅人羈絆共鳴">
+              {activeSynergies.map((syn) => {
+                const isLit = Boolean(
+                  syn.triggeredThisTurn || syn.readyLabel?.includes('已蓄勢')
+                );
+                return (
+                  <span
+                    key={syn.id}
+                    className={`combat-synergy-pill ${
+                      isLit ? 'combat-synergy-pill--triggered' : ''
+                    }`}
+                    title={`${syn.definition.name}（${syn.definition.subtitle}）：${syn.definition.description}${
+                      syn.readyLabel ? `｜${syn.readyLabel}` : ''
+                    }`}
+                  >
+                    <InkSymbol id={syn.definition.icon} size={12} />
+                    <span>
+                      {syn.definition.subtitle}・{syn.definition.name}
+                    </span>
+                  </span>
+                );
+              })}
+            </div>
+          )}
+
           <span className="seal-stamp">第 {combat.turn} 回合</span>
           <span className="seal-stamp seal-stamp--pale">
             {combat.phase === 'player_turn'
@@ -313,12 +397,32 @@ export const CombatView: React.FC<CombatViewProps> = ({
             const isAllyTargetable = Boolean(pendingAllySkill && !isFaded);
             const pct = tState.maxInk > 0 ? Math.max(0, Math.min(100, (tState.ink / tState.maxInk) * 100)) : 0;
 
-            // Cost preview band inside active traveler's Ink Bar
+            // Cost preview band & fading warning on active traveler's Ink Bar
             const costPreviewWidth =
               isActive && hoveredInkCost > 0 && tState.maxInk > 0
                 ? Math.min(pct, (hoveredInkCost / tState.maxInk) * 100)
                 : 0;
             const costPreviewLeft = Math.max(0, pct - costPreviewWidth);
+
+            const allyPreviewProjection = isActive
+              ? hoveringFeed && feedPreview?.canFeed
+                ? {
+                    inkCost: feedPreview.inkCost,
+                    projectedInk: feedPreview.projectedInk,
+                    projectedStage: feedPreview.projectedStage,
+                    willDeepenFade: feedPreview.willDeepenFade,
+                    willFadeToWhite: feedPreview.projectedStage === 'white',
+                  }
+                : hoveredSkillPreview?.canCast && hoveredSkillPreview.inkCost > 0
+                  ? {
+                      inkCost: hoveredSkillPreview.inkCost,
+                      projectedInk: hoveredSkillPreview.projectedInk,
+                      projectedStage: hoveredSkillPreview.projectedStage,
+                      willDeepenFade: hoveredSkillPreview.willDeepenFade,
+                      willFadeToWhite: hoveredSkillPreview.willFadeToWhite,
+                    }
+                  : null
+              : null;
 
             const allyVfx = getLatestVfxForUnit(combat.recentVfx, 'ally', id);
             const bark = stage !== 'vivid' ? tDef.fadingBarks[stage] : null;
@@ -355,6 +459,7 @@ export const CombatView: React.FC<CombatViewProps> = ({
                   maxInk={tState.maxInk}
                   size="sm"
                   active={isActive}
+                  reducedMotion={reducedMotion}
                   vfx={allyVfx}
                   showStageSeal
                 />
@@ -390,6 +495,23 @@ export const CombatView: React.FC<CombatViewProps> = ({
                       />
                     )}
                   </div>
+
+                  {allyPreviewProjection && (
+                    <div className="combat-ally-preview-line" aria-live="polite">
+                      <span>
+                        預計 -{allyPreviewProjection.inkCost} 墨 → 餘 {allyPreviewProjection.projectedInk}
+                      </span>
+                      {allyPreviewProjection.willFadeToWhite ? (
+                        <span>⚠ 將歸白倒下</span>
+                      ) : allyPreviewProjection.willDeepenFade ? (
+                        <span>
+                          ⚠ {stageMeta.char} → {FADING_STAGE_META[allyPreviewProjection.projectedStage].char}
+                        </span>
+                      ) : (
+                        <span>維持「{FADING_STAGE_META[allyPreviewProjection.projectedStage].char}」</span>
+                      )}
+                    </div>
+                  )}
 
                   <div className="combat-badges">
                     <span className={`combat-mini-badge ${stage === 'outline' || stage === 'white' ? 'combat-mini-badge--dark' : ''}`}>
@@ -431,7 +553,12 @@ export const CombatView: React.FC<CombatViewProps> = ({
         </div>
 
         {/* CENTER: FLOATING MINIMALIST INK LOG */}
-        <aside className="combat-center-log" aria-label="墨戰紀事" aria-live="polite">
+        <aside
+          ref={logContainerRef}
+          className="combat-center-log"
+          aria-label="墨戰紀事"
+          aria-live="polite"
+        >
           <div className="combat-log-title">墨戰紀事</div>
           {combat.log.slice(-8).map((entry) => (
             <div
@@ -441,7 +568,6 @@ export const CombatView: React.FC<CombatViewProps> = ({
               {entry.text}
             </div>
           ))}
-          <div ref={logEndRef} />
         </aside>
 
         {/* RIGHT SIDE: ENEMIES / BLANK BEASTS */}
@@ -459,10 +585,66 @@ export const CombatView: React.FC<CombatViewProps> = ({
               enemy.fedThreshold > 0
                 ? Math.max(0, Math.min(1, enemy.fedProgress / enemy.fedThreshold))
                 : 0;
+            const fedPct = fedRatio * 100;
+
+            // Compute live tactical hover preview for this specific enemy
+            let enemySkillPreview: SkillPreviewResult | null = null;
+            if (
+              isPlayerTurn &&
+              !isGone &&
+              hoveredSkill &&
+              activeTraveler &&
+              ((hoveredSkill.targetType === 'single_enemy' && isSelected) ||
+                hoveredSkill.targetType === 'all_enemies')
+            ) {
+              const p = previewSkillOutcome(
+                hoveredSkill,
+                activeTraveler,
+                combat,
+                enemy,
+                state.activePartyIds,
+                state.travelers
+              );
+              if (p.canCast) {
+                enemySkillPreview = p;
+              }
+            }
+
+            const isFeedPreviewTarget = Boolean(
+              isPlayerTurn && !isGone && isSelected && hoveringFeed && feedPreview?.canFeed
+            );
+
+            const isPreviewTarget = Boolean(enemySkillPreview || isFeedPreviewTarget);
+
+            // Damage preview segment on enemy's Ink bar
+            const projectedEnemyInk = enemySkillPreview?.projectedTargetInk;
+            const damagePreviewWidth =
+              projectedEnemyInk !== undefined && projectedEnemyInk < enemy.ink && enemy.maxInk > 0
+                ? Math.min(inkPct, ((enemy.ink - projectedEnemyInk) / enemy.maxInk) * 100)
+                : 0;
+            const damagePreviewLeft = Math.max(0, inkPct - damagePreviewWidth);
+
+            // Projected Feed segment on enemy's Feed bar
+            const projectedFedValue = isFeedPreviewTarget && feedPreview
+              ? Math.min(enemy.fedThreshold, enemy.fedProgress + feedPreview.feedGain)
+              : enemySkillPreview?.projectedTargetFed ?? enemy.fedProgress;
             const projectedFedPct =
-              isSelected && hoveringFeed && feedPreview?.canFeed && enemy.fedThreshold > 0
-                ? Math.min(100, ((enemy.fedProgress + feedPreview.feedGain) / enemy.fedThreshold) * 100)
-                : fedRatio * 100;
+              enemy.fedThreshold > 0
+                ? Math.min(100, (projectedFedValue / enemy.fedThreshold) * 100)
+                : 0;
+            const addedFedPreviewWidth = Math.max(0, projectedFedPct - fedPct);
+
+            const hasDamagePrediction = Boolean(
+              enemySkillPreview && (enemySkillPreview.estimatedDamageMax ?? 0) > 0
+            );
+            const hasPreviewDetails = Boolean(
+              isFeedPreviewTarget ||
+                hasDamagePrediction ||
+                enemySkillPreview?.willStagger ||
+                enemySkillPreview?.willRevealConcealed ||
+                enemySkillPreview?.willPacify ||
+                addedFedPreviewWidth > 0
+            );
 
             const enemyVfx = getLatestVfxForUnit(combat.recentVfx, 'enemy', enemy.instanceId);
             const artSize = enemy.isBoss && combat.enemies.length === 1 ? 'md' : 'sm';
@@ -488,6 +670,7 @@ export const CombatView: React.FC<CombatViewProps> = ({
                 className={[
                   'combat-enemy-card',
                   isSelected ? 'combat-enemy-card--selected' : '',
+                  isPreviewTarget ? 'combat-enemy-card--preview-target' : '',
                   isGone ? 'combat-enemy-card--gone' : '',
                   enemy.isBoss ? 'combat-enemy-card--boss' : '',
                 ]
@@ -530,26 +713,79 @@ export const CombatView: React.FC<CombatViewProps> = ({
                     </span>
                   </div>
 
-                  {/* Enemy Ink Bar */}
+                  {/* Enemy Ink Bar with Hover Damage Preview */}
                   <div className="ink-bar">
                     <div className="ink-bar-fill" style={{ width: `${inkPct}%` }} />
+                    {damagePreviewWidth > 0 && (
+                      <div
+                        className="ink-bar-damage-preview"
+                        style={{
+                          left: `${damagePreviewLeft}%`,
+                          width: `${damagePreviewWidth}%`,
+                        }}
+                      />
+                    )}
                   </div>
 
-                  {/* Peaceful Feed-Ink Progress Gauge (for Blank Beasts & pacifiable adversaries) */}
+                  {/* Peaceful Feed-Ink Progress Gauge with Projected Fill Segment */}
                   {enemy.fedThreshold > 0 && !enemy.defeated && (
                     <div className="combat-feed-wrap">
                       <div className="combat-feed-label">
                         <span>{enemy.isBlankBeast ? '度化進度（餵墨安撫）' : '感化進度（分墨止戈）'}</span>
                         <span>
-                          {enemy.fedProgress} / {enemy.fedThreshold}
+                          {enemy.fedProgress}
+                          {addedFedPreviewWidth > 0 ? ` → ${projectedFedValue}` : ''} / {enemy.fedThreshold}
                         </span>
                       </div>
                       <div className="feed-bar">
-                        <div
-                          className="feed-bar-fill"
-                          style={{ width: `${projectedFedPct}%` }}
-                        />
+                        <div className="feed-bar-fill" style={{ width: `${fedPct}%` }} />
+                        {addedFedPreviewWidth > 0 && (
+                          <div
+                            className="feed-bar-preview"
+                            style={{
+                              left: `${fedPct}%`,
+                              width: `${addedFedPreviewWidth}%`,
+                            }}
+                          />
+                        )}
                       </div>
+                    </div>
+                  )}
+
+                  {/* Live Tactical Hover Prediction Summary */}
+                  {hasPreviewDetails && (
+                    <div className="combat-preview-row" aria-live="polite">
+                      {hasDamagePrediction && enemySkillPreview && (
+                        <strong>
+                          預計 -
+                          {enemySkillPreview.estimatedDamageMin === enemySkillPreview.estimatedDamageMax
+                            ? enemySkillPreview.estimatedDamageMin
+                            : `${enemySkillPreview.estimatedDamageMin}~${enemySkillPreview.estimatedDamageMax}`}{' '}
+                          墨
+                          {enemySkillPreview.projectedTargetInk === 0 ? '（將驅散）' : ''}
+                        </strong>
+                      )}
+                      {enemySkillPreview?.willStagger && (
+                        <span className="combat-mini-badge combat-mini-badge--dark">驚退</span>
+                      )}
+                      {enemySkillPreview?.willRevealConcealed && (
+                        <span className="combat-mini-badge combat-mini-badge--dark">破隱</span>
+                      )}
+                      {isFeedPreviewTarget && feedPreview && (
+                        <>
+                          <strong>度化 +{feedPreview.feedGain}</strong>
+                          {feedPreview.willPacify && (
+                            <span className="combat-mini-badge combat-mini-badge--dark">
+                              即刻度化
+                            </span>
+                          )}
+                        </>
+                      )}
+                      {!isFeedPreviewTarget && enemySkillPreview?.willPacify && (
+                        <span className="combat-mini-badge combat-mini-badge--dark">
+                          即刻度化
+                        </span>
+                      )}
                     </div>
                   )}
 
@@ -644,10 +880,18 @@ export const CombatView: React.FC<CombatViewProps> = ({
         {activeTraveler && activeTravelerDef && activeTravelerId && (
           <div className="combat-skills-row">
             {activeTravelerDef.skills.slice(0, 3).map((skill, idx) => {
-              const preview = previewSkillOutcome(skill, activeTraveler, combat);
+              const preview = previewSkillOutcome(
+                skill,
+                activeTraveler,
+                combat,
+                selectedEnemy ?? undefined,
+                state.activePartyIds,
+                state.travelers
+              );
               const isSelectedAllySkill = pendingAllySkill?.id === skill.id;
               const needsEnemy = skill.targetType === 'single_enemy' && !selectedEnemy;
               const disabled = !isPlayerTurn || !preview.canCast || needsEnemy;
+              const hasCostDiscount = preview.inkCost < skill.costInk;
 
               return (
                 <button
@@ -662,9 +906,19 @@ export const CombatView: React.FC<CombatViewProps> = ({
                     .filter(Boolean)
                     .join(' ')}
                   onMouseEnter={() => {
-                    if (!disabled) setHoveredInkCost(preview.inkCost);
+                    if (!disabled) {
+                      setHoveringFeed(false);
+                      setHoveredSkill(skill);
+                    }
                   }}
-                  onMouseLeave={() => setHoveredInkCost(0)}
+                  onMouseLeave={() => setHoveredSkill(null)}
+                  onFocus={() => {
+                    if (!disabled) {
+                      setHoveringFeed(false);
+                      setHoveredSkill(skill);
+                    }
+                  }}
+                  onBlur={() => setHoveredSkill(null)}
                   onClick={() => handleActivateSkill(skill)}
                   title={preview.reason ?? skill.flavorQuote ?? skill.description}
                 >
@@ -677,10 +931,12 @@ export const CombatView: React.FC<CombatViewProps> = ({
                       </span>
                       <span
                         className={`skill-cost-stamp ${
-                          skill.costInk <= 0 ? 'skill-cost-stamp--free' : ''
+                          preview.inkCost <= 0 ? 'skill-cost-stamp--free' : ''
                         }`}
                       >
-                        {skill.costInk > 0 ? `耗墨 ${skill.costInk}` : '無耗墨'}
+                        {preview.inkCost > 0
+                          ? `耗墨 ${preview.inkCost}${hasCostDiscount ? '↓' : ''}`
+                          : '無耗墨'}
                       </span>
                     </div>
                     <p className="skill-card-desc" style={{ marginTop: 5 }}>
@@ -689,6 +945,11 @@ export const CombatView: React.FC<CombatViewProps> = ({
                   </div>
 
                   <div>
+                    {preview.synergyBonusLabel && preview.canCast && (
+                      <div className="skill-synergy-tag">
+                        <span>共鳴・{preview.synergyBonusLabel}</span>
+                      </div>
+                    )}
                     {preview.warningText && preview.canCast && (
                       <div className="fading-warning-banner">{preview.warningText}</div>
                     )}
@@ -700,11 +961,16 @@ export const CombatView: React.FC<CombatViewProps> = ({
                     <div className="skill-card-foot">
                       <span style={{ fontSize: '0.7rem', color: 'var(--ink-pale)' }}>
                         目標：{TARGET_LABELS[skill.targetType]}
+                        {(preview.estimatedDamageMax ?? 0) > 0 && preview.canCast
+                          ? ` · 傷 ${preview.estimatedDamageMin}${
+                              preview.estimatedDamageMax! > preview.estimatedDamageMin!
+                                ? `~${preview.estimatedDamageMax}`
+                                : ''
+                            }`
+                          : ''}
                       </span>
                       <span style={{ fontSize: '0.7rem', color: 'var(--ink-faint)' }}>
-                        {preview.canCast
-                          ? `餘墨 ${preview.projectedInk}`
-                          : '無法施放'}
+                        {preview.canCast ? `餘墨 ${preview.projectedInk}` : '無法施放'}
                       </span>
                     </div>
                   </div>
@@ -721,14 +987,18 @@ export const CombatView: React.FC<CombatViewProps> = ({
               }`}
               onMouseEnter={() => {
                 if (feedPreview?.canFeed) {
-                  setHoveredInkCost(feedPreview.inkCost);
+                  setHoveredSkill(null);
                   setHoveringFeed(true);
                 }
               }}
-              onMouseLeave={() => {
-                setHoveredInkCost(0);
-                setHoveringFeed(false);
+              onMouseLeave={() => setHoveringFeed(false)}
+              onFocus={() => {
+                if (feedPreview?.canFeed) {
+                  setHoveredSkill(null);
+                  setHoveringFeed(true);
+                }
               }}
+              onBlur={() => setHoveringFeed(false)}
               onClick={handleFeedInk}
               title={feedPreview?.reason ?? '分予自身墨跡，安撫空白獸或感化可度化之敵'}
             >

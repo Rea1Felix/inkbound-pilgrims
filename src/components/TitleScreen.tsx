@@ -26,6 +26,12 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
   const [selectedId, setSelectedId] = useState<TravelerId>('ling');
   const [confirmReset, setConfirmReset] = useState(false);
 
+  const reducedMotion = Boolean(state.settings?.reducedMotion);
+
+  useEffect(() => {
+    document.documentElement.dataset.reducedMotion = String(reducedMotion);
+  }, [reducedMotion]);
+
   const selectedDef = TRAVELERS[selectedId];
 
   // Showcase travelers: show Ling + 4 iconic companions, rendering unlocked ones vivid and unseen ones subtly pale
@@ -100,7 +106,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
 
   return (
     <section className="title-screen anim-fade-in" aria-label="墨途：白境旅人 扉頁">
-      {/* Top Bar: Cycle Seal, Progress Pills, Audio Control */}
+      {/* Top Bar: Cycle Seal, Progress Pills, Audio & Settings Controls */}
       <header className="title-topbar">
         <div className="title-cycle-cluster">
           <span className="seal-stamp seal-stamp--inverted">
@@ -137,6 +143,15 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
           >
             <InkSymbol id="envelope" size={14} />
             <span>墨途守則</span>
+          </button>
+          <button
+            type="button"
+            className="ink-btn ink-btn--ghost ink-btn--sm"
+            onClick={() => onOpenCodex('settings')}
+            title="調整聲律音量、文字流速與匯出／匯入墨卷存檔"
+          >
+            <InkSymbol id="scroll" size={14} />
+            <span>墨卷設定</span>
           </button>
           <button
             type="button"
@@ -276,6 +291,8 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
                     maxInk={def.maxInk}
                     size={isLead ? 'md' : 'sm'}
                     active={isSelected}
+                    unmet={!unlocked}
+                    reducedMotion={reducedMotion}
                     showStageSeal={false}
                   />
                   <span className="title-pilgrim-name">

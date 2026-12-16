@@ -3,10 +3,14 @@
 // Owned exclusively by @art-audio
 // ============================================================================
 
-import type { AmbienceMood, InkAudioController, SoundCue } from '../types/game';
+import type { AmbienceMood, InkAudioController, SoundCue, StoryAct } from '../types/game';
 
 /** D-minor / Chinese Yu-mode pentatonic frequencies (Hz) for lonely guqin plucks */
 const PENTATONIC_ROAD = [146.83, 174.61, 196.0, 220.0, 261.63, 293.66, 349.23, 392.0, 440.0, 523.25, 587.33];
+/** Act 2 骸原: somber low-register D-Phrygian / pentatonic shadow scale */
+const PENTATONIC_ACT2_HAIYUAN = [98.0, 110.0, 130.81, 146.83, 155.56, 196.0, 220.0, 261.63, 293.66];
+/** Act 3 源頭之井: luminous high crystalline fifth/octave harmonics */
+const PENTATONIC_ACT3_WELL = [220.0, 293.66, 329.63, 440.0, 587.33, 659.25, 880.0, 1174.66];
 const PENTATONIC_CAMP = [293.66, 329.63, 392.0, 440.0, 523.25, 587.33, 659.25, 783.99];
 const PENTATONIC_COMBAT = [110.0, 130.81, 146.83, 164.81, 174.61, 220.0, 261.63];
 const PENTATONIC_WELL = [146.83, 220.0, 293.66, 440.0, 587.33, 659.25, 880.0];
@@ -17,6 +21,7 @@ class ProceduralInkAudio implements InkAudioController {
   private sfxGain: GainNode | null = null;
   private ambienceGain: GainNode | null = null;
   private reverbSend: GainNode | null = null;
+  private ambienceReverbSend: GainNode | null = null;
   private noiseBuffer: AudioBuffer | null = null;
 
   private windSource: AudioBufferSourceNode | null = null;
@@ -32,8 +37,11 @@ class ProceduralInkAudio implements InkAudioController {
   private secondaryTimer: number | null = null;
 
   private currentMood: AmbienceMood = 'silent';
+  private currentAct: StoryAct = 1;
   private muted = false;
   private volume = 0.72;
+  private bgmVolume = 0.65;
+  private sfxVolume = 0.85;
   private unlocked = false;
   private gestureHooked = false;
 
@@ -51,6 +59,14 @@ class ProceduralInkAudio implements InkAudioController {
     };
     window.addEventListener('pointerdown', onGesture, { passive: true });
     window.addEventListener('keydown', onGesture, { passive: true });
+  }
+
+  private computeAmbienceBusGain(): number {
+    return this.bgmVolume * 0.68;
+  }
+
+  private computeSfxBusGain(): number {
+    return this.sfxVolume * 1.03;
   }
 
   private ensureContext(): AudioContext | null {
@@ -82,14 +98,19 @@ class ProceduralInkAudio implements InkAudioController {
       master.gain.value = this.muted ? 0 : this.volume;
 
       const sfx = ctx.createGain();
-      sfx.gain.value = 0.88;
+      sfx.gain.value = this.computeSfxBusGain();
 
       const ambience = ctx.createGain();
-      ambience.gain.value = 0.44;
+      ambience.gain.value = this.computeAmbienceBusGain();
 
       // Lightweight warm feedback delay network acting as temple/paper-hall reverb
+      // Separate SFX and BGM sends ensure independent volume sliders never leak wet tails
       const reverbSend = ctx.createGain();
-      reverbSend.gain.value = 0.34;
+      reverbSend.gain.value = 0.34 * this.sfxVolume;
+
+      const ambienceReverbSend = ctx.createGain();
+      ambienceReverbSend.gain.value = 0.36 * this.bgmVolume;
+
       const delayA = ctx.createDelay(1.0);
       delayA.delayTime.value = 0.23;
       const delayB = ctx.createDelay(1.0);
@@ -104,6 +125,8 @@ class ProceduralInkAudio implements InkAudioController {
 
       reverbSend.connect(delayA);
       reverbSend.connect(delayB);
+      ambienceReverbSend.connect(delayA);
+      ambienceReverbSend.connect(delayB);
       delayA.connect(damp);
       delayB.connect(damp);
       damp.connect(fbA);
@@ -121,6 +144,7 @@ class ProceduralInkAudio implements InkAudioController {
       this.sfxGain = sfx;
       this.ambienceGain = ambience;
       this.reverbSend = reverbSend;
+      this.ambienceReverbSend = ambienceReverbSend;
       this.noiseBuffer = this.createOrganicNoiseBuffer(ctx);
 
       this.initWindBed(ctx);
@@ -227,7 +251,7 @@ class ProceduralInkAudio implements InkAudioController {
       void ctx.resume().catch(() => {});
     }
     if (this.currentMood !== 'silent') {
-      this.applyAmbienceMood(this.currentMood);
+      this.applyAmbienceMood(this.currentMood, this.currentAct);
     }
   }
 
@@ -256,14 +280,44 @@ class ProceduralInkAudio implements InkAudioController {
     }
   }
 
-  public setAmbience(mood: AmbienceMood): void {
-    if (this.currentMood === mood && this.pluckTimer !== null) return;
-    this.currentMood = mood;
-    if (!this.unlocked && !this.ctx) {
-      // Remember mood; it will begin gracefully upon first user interaction
+  public setBgmVolume(vol: number): void {
+    this.bgmVolume = Math.max(0, Math.min(1, vol));
+    if (this.ctx) {
+      const now = this.ctx.currentTime;
+      if (this.ambienceGain) {
+        this.ambienceGain.gain.setTargetAtTime(this.computeAmbienceBusGain(), now, 0.04);
+      }
+      if (this.ambienceReverbSend) {
+        this.ambienceReverbSend.gain.setTargetAtTime(0.36 * this.bgmVolume, now, 0.04);
+      }
+    }
+  }
+
+  public setSfxVolume(vol: number): void {
+    this.sfxVolume = Math.max(0, Math.min(1, vol));
+    if (this.ctx) {
+      const now = this.ctx.currentTime;
+      if (this.sfxGain) {
+        this.sfxGain.gain.setTargetAtTime(this.computeSfxBusGain(), now, 0.04);
+      }
+      if (this.reverbSend) {
+        this.reverbSend.gain.setTargetAtTime(0.34 * this.sfxVolume, now, 0.04);
+      }
+    }
+  }
+
+  public setAmbience(mood: AmbienceMood, act?: StoryAct): void {
+    const nextAct = act ?? this.currentAct;
+    if (this.currentMood === mood && this.currentAct === nextAct && this.pluckTimer !== null) {
       return;
     }
-    this.applyAmbienceMood(mood);
+    this.currentMood = mood;
+    this.currentAct = nextAct;
+    if (!this.unlocked && !this.ctx) {
+      // Remember mood & act; it will begin gracefully upon first user interaction
+      return;
+    }
+    this.applyAmbienceMood(mood, nextAct);
   }
 
   private clearAmbienceTimers(): void {
@@ -277,7 +331,7 @@ class ProceduralInkAudio implements InkAudioController {
     }
   }
 
-  private applyAmbienceMood(mood: AmbienceMood): void {
+  private applyAmbienceMood(mood: AmbienceMood, act: StoryAct): void {
     this.clearAmbienceTimers();
     const ctx = this.ensureContext();
     if (!ctx || !this.windGain || !this.windFilter || !this.droneGain) return;
@@ -288,12 +342,30 @@ class ProceduralInkAudio implements InkAudioController {
       { windGain: number; windFreq: number; droneGain: number }
     > = {
       title: { windGain: 0.24, windFreq: 380, droneGain: 0.025 },
-      road: { windGain: 0.28, windFreq: 420, droneGain: 0.015 },
-      combat: { windGain: 0.20, windFreq: 210, droneGain: 0.045 },
+      road:
+        act === 2
+          ? { windGain: 0.31, windFreq: 255, droneGain: 0.036 } // Act 2 骸原: heavier dark wind
+          : act === 3
+          ? { windGain: 0.19, windFreq: 325, droneGain: 0.058 } // Act 3 源頭之井: deep serene resonance
+          : { windGain: 0.28, windFreq: 430, droneGain: 0.015 }, // Act 1 白紙荒路: open road breeze
+      combat:
+        act === 2
+          ? { windGain: 0.23, windFreq: 190, droneGain: 0.056 }
+          : act === 3
+          ? { windGain: 0.18, windFreq: 245, droneGain: 0.068 }
+          : { windGain: 0.2, windFreq: 215, droneGain: 0.045 },
       camp: { windGain: 0.14, windFreq: 290, droneGain: 0.02 },
       well: { windGain: 0.18, windFreq: 310, droneGain: 0.075 },
       silent: { windGain: 0.0001, windFreq: 280, droneGain: 0.0001 },
     };
+
+    // Tune drone harmony subtly per Act (Act 1 fifth D2+A2, Act 2 somber minor third D2+F2, Act 3 mirror octave D2+D3)
+    if (this.droneOscA && this.droneOscB) {
+      this.droneOscA.frequency.setTargetAtTime(73.42, now, 0.8);
+      const secondTone =
+        mood === 'well' || act === 3 ? 146.83 : act === 2 ? 87.31 : 110.0;
+      this.droneOscB.frequency.setTargetAtTime(secondTone, now, 0.8);
+    }
 
     const profile = moodProfile[mood];
     this.windGain.gain.setTargetAtTime(profile.windGain, now, 0.6);
@@ -302,67 +374,101 @@ class ProceduralInkAudio implements InkAudioController {
 
     if (mood === 'silent') return;
 
-    // Schedule sparse pentatonic guqin / koto phrases
+    // Schedule act-differentiated pentatonic guqin / bone-bell / water-harmonic phrases
     const schedulePluck = () => {
-      if (this.currentMood !== mood) return;
-      if (!this.muted && this.ctx && this.ctx.state === 'running') {
-        this.playAmbiencePhrase(mood);
+      if (this.currentMood !== mood || this.currentAct !== act) return;
+      if (!this.muted && this.bgmVolume > 0.001 && this.ctx && this.ctx.state === 'running') {
+        this.playAmbiencePhrase(mood, act);
       }
       const [minMs, maxMs] =
         mood === 'combat'
           ? [1900, 3200]
           : mood === 'camp'
           ? [2400, 4400]
-          : mood === 'well'
-          ? [3200, 5600]
+          : mood === 'well' || act === 3
+          ? [3000, 5200]
+          : act === 2
+          ? [2600, 4800]
           : [2800, 5400];
       const delay = minMs + Math.random() * (maxMs - minMs);
       this.pluckTimer = window.setTimeout(schedulePluck, delay);
     };
     this.pluckTimer = window.setTimeout(schedulePluck, 700 + Math.random() * 1100);
 
-    // Secondary texture (distant bell on title, gentle crackle at camp, mirror droplet at well)
-    if (mood === 'camp' || mood === 'well' || mood === 'title') {
-      const scheduleSecondary = () => {
-        if (this.currentMood !== mood) return;
-        if (!this.muted && this.ctx && this.ctx.state === 'running') {
-          if (mood === 'camp') {
-            this.playSoftCrackle();
-          } else if (mood === 'well') {
+    // Secondary texture:
+    // - camp: soft hearth crackle
+    // - well or Act 3 road/combat: mirror water droplet & crystalline well shimmer
+    // - Act 2 road/combat: somber low 骸原 bone-bell resonance
+    // - title or Act 1 road: sparse distant courier bronze bell
+    const scheduleSecondary = () => {
+      if (this.currentMood !== mood || this.currentAct !== act) return;
+      if (!this.muted && this.bgmVolume > 0.001 && this.ctx && this.ctx.state === 'running') {
+        if (mood === 'camp') {
+          this.playSoftCrackle();
+        } else if (mood === 'well' || (act === 3 && mood !== 'title')) {
+          if (Math.random() < 0.62) {
             this.playWaterDrop();
-          } else if (mood === 'title' && Math.random() < 0.45) {
-            this.playDistantBell(0.06);
+          } else {
+            this.playWellHarmonic(0.062);
           }
+        } else if (act === 2 && (mood === 'road' || mood === 'combat')) {
+          if (Math.random() < 0.65) {
+            this.playBoneBell(mood === 'combat' ? 0.09 : 0.07);
+          }
+        } else if (mood === 'title' && Math.random() < 0.45) {
+          this.playDistantBell(0.06);
+        } else if (act === 1 && mood === 'road' && Math.random() < 0.35) {
+          this.playDistantBell(0.045);
         }
-        const wait = mood === 'camp' ? 900 + Math.random() * 1900 : 4200 + Math.random() * 4800;
-        this.secondaryTimer = window.setTimeout(scheduleSecondary, wait);
-      };
-      this.secondaryTimer = window.setTimeout(scheduleSecondary, 1600);
-    }
+      }
+      const wait =
+        mood === 'camp'
+          ? 900 + Math.random() * 1900
+          : act === 2 && mood !== 'title'
+          ? 3800 + Math.random() * 4400
+          : 4200 + Math.random() * 4800;
+      this.secondaryTimer = window.setTimeout(scheduleSecondary, wait);
+    };
+    this.secondaryTimer = window.setTimeout(scheduleSecondary, 1600);
   }
 
-  private playAmbiencePhrase(mood: AmbienceMood): void {
+  private playAmbiencePhrase(mood: AmbienceMood, act: StoryAct): void {
     const scale =
       mood === 'camp'
         ? PENTATONIC_CAMP
-        : mood === 'combat'
-        ? PENTATONIC_COMBAT
         : mood === 'well'
         ? PENTATONIC_WELL
+        : mood === 'combat'
+        ? act === 2
+          ? PENTATONIC_ACT2_HAIYUAN.slice(0, 6)
+          : PENTATONIC_COMBAT
+        : act === 2 && mood === 'road'
+        ? PENTATONIC_ACT2_HAIYUAN
+        : act === 3 && mood === 'road'
+        ? PENTATONIC_ACT3_WELL
         : PENTATONIC_ROAD;
 
     const idx = Math.floor(Math.random() * scale.length);
     const freq = scale[idx];
-    const amp = mood === 'combat' ? 0.13 : mood === 'well' ? 0.11 : 0.12;
-    this.playGuqinPluck(freq, amp, mood === 'well' ? 3.2 : 2.3, mood === 'combat');
+
+    // Act 3 crystalline well harmonics blend guqin with glassy overtone chimes
+    if ((mood === 'well' || (act === 3 && mood === 'road')) && Math.random() < 0.48) {
+      this.playWellHarmonic(0.072, freq);
+      return;
+    }
+
+    const amp = mood === 'combat' ? 0.13 : mood === 'well' ? 0.11 : act === 2 ? 0.125 : 0.12;
+    const dur = mood === 'well' || act === 3 ? 3.2 : act === 2 ? 2.7 : 2.3;
+    const mutedWood = mood === 'combat' || (act === 2 && mood === 'road');
+    this.playGuqinPluck(freq, amp, dur, mutedWood);
 
     // Occasional poetic grace note / answering interval
-    if (Math.random() < (mood === 'camp' ? 0.55 : 0.35)) {
+    if (Math.random() < (mood === 'camp' ? 0.55 : act === 3 ? 0.45 : 0.35)) {
       const nextIdx = Math.max(0, Math.min(scale.length - 1, idx + (Math.random() < 0.5 ? 2 : -1)));
-      const offsetMs = mood === 'combat' ? 360 : 520 + Math.random() * 380;
+      const offsetMs = mood === 'combat' ? 360 : act === 2 ? 640 + Math.random() * 380 : 520 + Math.random() * 380;
       window.setTimeout(() => {
-        if (this.currentMood === mood && !this.muted) {
-          this.playGuqinPluck(scale[nextIdx], amp * 0.72, 2.5, false);
+        if (this.currentMood === mood && this.currentAct === act && !this.muted && this.bgmVolume > 0.001) {
+          this.playGuqinPluck(scale[nextIdx], amp * 0.72, 2.5, act === 2);
         }
       }, offsetMs);
     }
@@ -386,8 +492,8 @@ class ProceduralInkAudio implements InkAudioController {
 
     const filter = ctx.createBiquadFilter();
     filter.type = 'lowpass';
-    filter.frequency.setValueAtTime(mutedWood ? 1100 : 2400, now);
-    filter.frequency.exponentialRampToValueAtTime(280, now + duration * 0.85);
+    filter.frequency.setValueAtTime(mutedWood ? 1050 : 2400, now);
+    filter.frequency.exponentialRampToValueAtTime(260, now + duration * 0.85);
     filter.Q.value = 1.4;
 
     const env = ctx.createGain();
@@ -396,19 +502,106 @@ class ProceduralInkAudio implements InkAudioController {
     env.gain.exponentialRampToValueAtTime(0.0001, now + duration);
 
     const harmGain = ctx.createGain();
-    harmGain.gain.value = 0.24;
+    harmGain.gain.value = mutedWood ? 0.16 : 0.24;
 
     osc.connect(filter);
     harmonic.connect(harmGain);
     harmGain.connect(filter);
     filter.connect(env);
     env.connect(this.ambienceGain);
-    if (this.reverbSend) env.connect(this.reverbSend);
+    if (this.ambienceReverbSend) env.connect(this.ambienceReverbSend);
 
     osc.start(now);
     harmonic.start(now);
     osc.stop(now + duration + 0.05);
     harmonic.stop(now + duration + 0.05);
+  }
+
+  /** Act 2 骸原 somber hollow bone-bell resonance with dry ritual overtones */
+  private playBoneBell(level = 0.075): void {
+    const ctx = this.ctx;
+    if (!ctx || !this.ambienceGain) return;
+    const now = ctx.currentTime;
+    const roots = [146.83, 174.61, 196.0, 220.0];
+    const base = roots[Math.floor(Math.random() * roots.length)];
+    // Dry hollow bone/stone chime ratios (slightly flat dark inharmonics)
+    const partials: Array<[number, number, number]> = [
+      [1.0, 1.0, 2.8],
+      [1.498, 0.42, 2.1],
+      [2.38, 0.26, 1.25],
+      [3.12, 0.12, 0.72],
+    ];
+
+    const lp = ctx.createBiquadFilter();
+    lp.type = 'lowpass';
+    lp.frequency.setValueAtTime(1180, now);
+    lp.frequency.exponentialRampToValueAtTime(340, now + 2.4);
+    lp.connect(this.ambienceGain);
+    if (this.ambienceReverbSend) lp.connect(this.ambienceReverbSend);
+
+    for (const [ratio, weight, dur] of partials) {
+      const osc = ctx.createOscillator();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(base * ratio, now);
+      const env = ctx.createGain();
+      env.gain.setValueAtTime(0.0001, now);
+      env.gain.linearRampToValueAtTime(level * weight, now + 0.012);
+      env.gain.exponentialRampToValueAtTime(0.0001, now + dur);
+      osc.connect(env);
+      env.connect(lp);
+      osc.start(now);
+      osc.stop(now + dur + 0.06);
+    }
+
+    // Dry hollow bone clack transient
+    if (this.noiseBuffer) {
+      const click = ctx.createBufferSource();
+      click.buffer = this.noiseBuffer;
+      const bp = ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.value = 920;
+      bp.Q.value = 5.2;
+      const cEnv = ctx.createGain();
+      cEnv.gain.setValueAtTime(0.0001, now);
+      cEnv.gain.linearRampToValueAtTime(level * 0.65, now + 0.003);
+      cEnv.gain.exponentialRampToValueAtTime(0.0001, now + 0.036);
+      click.connect(bp);
+      bp.connect(cEnv);
+      cEnv.connect(lp);
+      click.start(now, 0.4, 0.05);
+    }
+  }
+
+  /** Act 3 源頭之井 crystalline mirror-water harmonic chime */
+  private playWellHarmonic(level = 0.068, forcedFreq?: number): void {
+    const ctx = this.ctx;
+    if (!ctx || !this.ambienceGain) return;
+    const now = ctx.currentTime;
+    const base =
+      forcedFreq ??
+      PENTATONIC_ACT3_WELL[Math.floor(Math.random() * PENTATONIC_ACT3_WELL.length)];
+
+    const ratios: Array<[number, number, number]> = [
+      [1.0, 1.0, 3.6],
+      [2.0, 0.34, 2.7],
+      [3.0, 0.14, 1.9],
+    ];
+
+    for (const [ratio, weight, dur] of ratios) {
+      const osc = ctx.createOscillator();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(base * ratio, now);
+      const env = ctx.createGain();
+      env.gain.setValueAtTime(0.0001, now);
+      env.gain.linearRampToValueAtTime(level * weight, now + 0.045);
+      env.gain.exponentialRampToValueAtTime(0.0001, now + dur);
+
+      osc.connect(env);
+      env.connect(this.ambienceGain);
+      if (this.ambienceReverbSend) env.connect(this.ambienceReverbSend);
+      osc.start(now);
+      osc.stop(now + dur + 0.06);
+    }
   }
 
   private playSoftCrackle(): void {
@@ -452,7 +645,7 @@ class ProceduralInkAudio implements InkAudioController {
 
     osc.connect(env);
     env.connect(this.ambienceGain);
-    if (this.reverbSend) env.connect(this.reverbSend);
+    if (this.ambienceReverbSend) env.connect(this.ambienceReverbSend);
 
     osc.start(now);
     osc.stop(now + 0.28);
@@ -461,7 +654,7 @@ class ProceduralInkAudio implements InkAudioController {
   private playDistantBell(level = 0.08): void {
     const ctx = this.ctx;
     if (!ctx || !this.ambienceGain) return;
-    this.synthesizeBell(ctx, this.ambienceGain, 783.99, level, 3.0);
+    this.synthesizeBell(ctx, this.ambienceGain, 783.99, level, 3.0, this.ambienceReverbSend);
   }
 
   /** Core additive inharmonic bronze courier bell synthesis */
@@ -470,7 +663,8 @@ class ProceduralInkAudio implements InkAudioController {
     dest: AudioNode,
     fundamental: number,
     amplitude: number,
-    decay: number
+    decay: number,
+    wetSend: GainNode | null = this.reverbSend
   ): void {
     const now = ctx.currentTime;
     // Authentic small bronze bell partial ratios + beating twin fundamental
@@ -486,7 +680,7 @@ class ProceduralInkAudio implements InkAudioController {
     const bus = ctx.createGain();
     bus.gain.value = 1;
     bus.connect(dest);
-    if (this.reverbSend) bus.connect(this.reverbSend);
+    if (wetSend) bus.connect(wetSend);
 
     for (const [ratio, weight, dur] of partials) {
       const osc = ctx.createOscillator();
@@ -529,6 +723,7 @@ class ProceduralInkAudio implements InkAudioController {
     const ctx = this.ensureContext();
     if (!ctx || !this.sfxGain) return;
     this.unlocked = true;
+    if (this.sfxVolume <= 0.001) return;
 
     const now = ctx.currentTime;
     const dest = this.sfxGain;

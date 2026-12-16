@@ -3,9 +3,13 @@ import type {
   CodexLoreEntry,
   EndingDefinition,
   EndingId,
+  MetaProgress,
+  NamelessLetterStage,
   StoryAct,
   StorySceneBeat,
 } from '../types/game';
+
+export { TRAVELER_EPILOGUES, getTravelerEpilogue } from './characters';
 
 export const PROLOGUE_BEATS: StorySceneBeat[] = [
   {
@@ -75,6 +79,219 @@ export const PROLOGUE_BEATS: StorySceneBeat[] = [
     soundCue: 'bell',
   },
 ];
+
+/**
+ * 依輪迴次數與跨輪記憶生成起點驛站序章。
+ * - 第 1 輪：完整保留初啟原版序章（PROLOGUE_BEATS）。
+ * - 第 2 輪起：織入忠與鈴的既視感、已歸還之名在木牆上的微光餘溫、前輪結局殘夢，
+ *   以及對上一輪褪色隊友（化為荒原空白獸殘影）令人心碎的溫柔感應。
+ */
+export function getPrologueBeatsForCycle(
+  cycleNumber: number,
+  meta: MetaProgress,
+): StorySceneBeat[] {
+  if (cycleNumber <= 1) {
+    return PROLOGUE_BEATS;
+  }
+
+  const returnedNames = meta?.returnedNames ?? [];
+  const unlockedEndings = meta?.unlockedEndings ?? [];
+  const previousFadedEchoes = meta?.previousFadedEchoes ?? [];
+  const totalPatches = meta?.totalPatches ?? 0;
+
+  // 1. 牆上已歸還之名的微光
+  const wallBeatText =
+    returnedNames.length > 0
+      ? (() => {
+          const sample = returnedNames
+            .slice(0, 3)
+            .map((name) => `「${name}」`)
+            .join('、');
+          const countTail =
+            returnedNames.length > 3 ? `等 ${returnedNames.length} 個名字` : '';
+          return `起點驛站的四面木牆依舊釘滿無主舊信，唯獨${sample}${countTail}的墨跡在泛黃紙面上透著一層溫潤微光——誰也想不起是哪位信使替它們走完那趟路，可白風怎麼吹，都再也吹不淡那幾行字。`;
+        })()
+      : '起點驛站的四面木牆釘滿了泛黃的信封。它們安靜得像一場重演過的夢——信還在，等信的人已褪進紙裡，連牆角被白風吹皺的紙頁，都折在與記憶分毫不差的位置。';
+
+  // 2. 忠對前輪結局與再次遞信的既視感
+  let zhongDejaVuLine: string;
+  if (unlockedEndings.includes('companionship')) {
+    zhongDejaVuLine =
+      '「沒有收件人，也沒寫寄件人，天一亮又淡了一層。……真怪，小鈴，老頭子剛才遞信時爪心一酸，總覺得這封一模一樣的信我早交給過妳——昨夜還夢見乾河岸上鑽出一抹既非黑、亦非白的嫩芽。」';
+  } else if (unlockedEndings.includes('delivery')) {
+    zhongDejaVuLine =
+      '「沒有收件人，也沒寫寄件人，天一亮又淡了一層。……怪得很，小鈴，我總覺得自己已經站在這張櫃檯後，把這封信交給過妳一遍；醒來時耳畔還留著一陣像金色落日般的清亮鈴聲。」';
+  } else if (unlockedEndings.includes('cult')) {
+    zhongDejaVuLine =
+      '「沒有收件人，也沒寫寄件人，天一亮又淡了一層。……遞出它的那一息，老頭子背脊莫名發涼，像在夢裡見過一本比骸原還高的黑冊子，壓得整片白紙都透不過氣。」';
+  } else {
+    zhongDejaVuLine =
+      '「沒有收件人，也沒有寄件人，連火漆都是空的。……可今晨白風把信吹回門檻前時，我竟覺得這股松煙味、這道折痕，還有妳伸手來接的模樣，老頭子早就見過不只一回了。」';
+  }
+
+  // 3. 燈聽見上一輪褪色隊友（空白獸殘影）在荒原的低語
+  const hasFadedEchoes = previousFadedEchoes.length > 0;
+  let dengBeatText: string;
+  if (hasFadedEchoes) {
+    const uniqueNames = Array.from(
+      new Set(previousFadedEchoes.map((e) => e.name).filter(Boolean)),
+    );
+    const echoLabel =
+      uniqueNames.slice(0, 3).map((n) => `「${n}」`).join('、') +
+      (uniqueNames.length > 3 ? `等 ${uniqueNames.length} 位故人` : '');
+    const latestEcho = previousFadedEchoes[previousFadedEchoes.length - 1];
+    const lastWhisper = latestEcho?.lastWords
+      ? `風裡還飄著一句細得發抖的回音：「${latestEcho.lastWords}」`
+      : '他們還留在白霧裡，等一聲溫柔的鈴響或幾滴溫墨，把名字重新喚回家。';
+    dengBeatText = `長耳兔子剛點燃丫枝上的小鐵燈，墨尖雙耳卻驀地一顫，朝門外蒼茫白霧輕聲低語：「等等……前方的荒原裡有熟悉的聲音在喚我們。我聽見了${echoLabel}——上一輪褪成空白獸的同伴，還在路上等我們去認出他們。${lastWhisper}」`;
+  } else {
+    dengBeatText =
+      '長耳兔子點燃丫枝上的小鐵燈，耳尖微偏，聽向門外無垠的留白：「我也同行吧。今天的白風比尋常溫柔許多，像有誰早已先我們一步走過，在荒原裡悄悄留了幾點未冷的燈灰。」';
+  }
+
+  // 4. 鈴啟程時肩頭殘留的補丁記憶
+  const lingDepartText =
+    totalPatches > 0
+      ? `鈴扶正破斗篷——肩頭明明尚未縫上新布，卻彷彿仍壓著往昔 ${totalPatches} 塊補丁的暖重。她輕輕搖響枯枝杖頭的小銅鈴，清越一聲再一次掠過滿牆舊信，落在前方的墨途上。`
+      : '鈴扶正破斗篷，將心頭那陣說不清的酸澀收進胸口，輕輕搖響枯枝杖頭的小銅鈴。清越一聲再一次掠過滿牆無主舊信，落在門外尚未變白的墨途上。';
+
+  return [
+    {
+      id: `pro_c${cycleNumber}_1`,
+      speaker: 'narrator',
+      text: `白境沒有盡頭，也沒有天空的顏色。只是今日推開木門時，驛站外本該被白風抹平的墨途上，仍隱約留著幾串極淺的舊印——彷彿這第 ${cycleNumber} 輪啟程之前，早有人踩著相同的步距走過一遍。`,
+      soundCue: 'brush',
+    },
+    {
+      id: `pro_c${cycleNumber}_2`,
+      speaker: 'narrator',
+      text: wallBeatText,
+      soundCue: 'page_turn',
+    },
+    {
+      id: `pro_c${cycleNumber}_3`,
+      speaker: 'zhong',
+      speakerName: '忠・退役老信使',
+      portraitTravelerId: 'zhong',
+      text: '老犬沒有持杖，只將一件綴滿白線大補丁的黑斗篷裹緊。他盯著櫃檯上新收的那封信，爪心卻忽地極輕一顫——連信封左下角那道折痕，都與他掌心磨出的舊繭嚴絲合縫。',
+    },
+    {
+      id: `pro_c${cycleNumber}_4`,
+      speaker: 'zhong',
+      speakerName: '忠・退役老信使',
+      portraitTravelerId: 'zhong',
+      text: zhongDejaVuLine,
+      soundCue: 'whisper',
+    },
+    {
+      id: `pro_c${cycleNumber}_5`,
+      speaker: 'ling',
+      speakerName: '鈴・狐狸信使',
+      portraitTravelerId: 'ling',
+      text: '鈴接過信封。指尖觸到紙面的那一刻，一陣近乎令人屏息的熟悉感漫上心口——不只像遠方有誰輕喚過她，更像她自己的手腕仍記得每一筆落墨的輕重，以及收筆處向左輕挑的弧度。',
+    },
+    {
+      id: `pro_c${cycleNumber}_6`,
+      speaker: 'zhong',
+      speakerName: '忠・退役老信使',
+      portraitTravelerId: 'zhong',
+      text: '「公會仍判它歸往世界盡頭的『源頭之井』。……小鈴，不管這條路我們已經重走過幾回，都別讓它比妳先變白。」',
+      emphasis: true,
+    },
+    {
+      id: `pro_c${cycleNumber}_7`,
+      speaker: 'yu',
+      speakerName: '羽・斥候小鳥',
+      portraitTravelerId: 'yu',
+      text: '門檻外，背著捲毯包的小鳥把繫羽木杖往白地一頓，歪著圓腦袋細看門前淺印：「前面三里還有舊路標……咦，真奇怪，這串沒被吹平的小腳印，步距怎麼跟我們幾個走起來一模一樣？」',
+    },
+    {
+      id: `pro_c${cycleNumber}_8`,
+      speaker: 'deng',
+      speakerName: '燈・持燈兔',
+      portraitTravelerId: 'deng',
+      text: dengBeatText,
+      emphasis: hasFadedEchoes,
+      soundCue: hasFadedEchoes ? 'whisper' : 'lantern',
+    },
+    {
+      id: `pro_c${cycleNumber}_9`,
+      speaker: 'ling',
+      speakerName: '鈴・狐狸信使',
+      portraitTravelerId: 'ling',
+      text: lingDepartText,
+      emphasis: true,
+      soundCue: 'bell',
+    },
+  ];
+}
+
+/**
+ * 鈴所攜帶「無名之信」於三幕間的漸褪殘字，以及源頭之井黑水映照後的完整真相。
+ * 玩家可隨時點擊頂部「信墨 %」印記拆閱，細讀暗藏於紙面的第三幕伏筆。
+ */
+const WELL_REVEALED_TRUTH_LINES: string[] = [
+  '給下一輪的我：若妳讀到這裡，代表上一次的我終究沒能走到井邊，或在井畔把一切都抵押給了遺忘。',
+  '我不記得最初為何出發，只記得路上並肩走過的風、怕高卻愛探路的小鳥、燃燒自己的燈火、和每一塊縫上斗篷的補丁。',
+  '別替淡水村哭太久；河水乾了，名字還會留在補丁裡。',
+  '若遇見只剩兩點白眼的角獸，聽燈的話——他包裡藏著這片白紙從未寫過的一種顏色。',
+  '把這封信投進井裡，換大家不再褪色——或者，如果妳遇見比永恆更值得陪在身邊的人，就別再問井要答案了。',
+  '寫信人：還沒忘記鈴聲的你（筆鋒收尾向左輕挑，與鈴分毫不差）',
+];
+
+export const NAMELESS_LETTER_STAGES: Record<StoryAct, NamelessLetterStage> = {
+  1: {
+    act: 1,
+    title: '無名之信・初啟殘墨',
+    sealText: '歸處：源頭之井（墨跡尚溫）',
+    lines: [
+      '收件人：〔已被白風擦淨，僅留微凹紙紋〕',
+      '……別替淡水村哭太久。河水乾了，名字還會留在補丁裡。',
+      '若遇見怕高卻總走在前頭的小鳥，替她看著身後的路；',
+      '長耳的提燈人總把燈芯撥太亮，記得替她留半瓶松煙墨。',
+      '寫信人：……還沒忘記鈴聲的□□',
+    ],
+    revealedTruthLines: WELL_REVEALED_TRUTH_LINES,
+    inkHint:
+      '信紙邊角尚帶著一點松煙餘溫。每行收筆處向左輕挑的小習慣，令鈴越看越覺得心口發酸。',
+  },
+  2: {
+    act: 2,
+    title: '無名之信・骸風漸薄',
+    sealText: '……源頭……（空火漆已裂）',
+    lines: [
+      '收件人：〔紙面已白〕',
+      '……別全信公會，也別全恨那位不縫補丁的公羊老人……',
+      '黑井從不白送永恆，它會向活人討一段最捨不得忘的事作抵押。',
+      '若在白霧裡遇見只剩兩點白眼的角獸，別舉杖，聽燈的話——',
+      '他斜包裡守著這張白紙從未寫過的一種顏色。',
+      '寫信人：收筆向左輕挑的……妳',
+    ],
+    revealedTruthLines: WELL_REVEALED_TRUTH_LINES,
+    inkHint:
+      '穿越骸原的白風將中段墨色吹得近乎透明，唯獨關於黑井代價與雙白眼角獸的叮囑仍固執不散。',
+  },
+  3: {
+    act: 3,
+    title: '無名之信・井前將白',
+    sealText: '無名・無印（幾近歸白）',
+    lines: [
+      '……給下□□的我：',
+      '字快全白了……這是我最後兩滴墨……',
+      '走到反光的黑井前，別怕那個獨坐三百年的老僧。',
+      '若遇見比永恆更值得陪在身邊的人，就別再問井要答案了。',
+      '別忘記斗篷上每一塊補丁的溫度。',
+      '寫信人：還沒忘記鈴聲的你',
+    ],
+    revealedTruthLines: WELL_REVEALED_TRUTH_LINES,
+    inkHint:
+      '字跡已淡如冬雪。唯有靠近反光的源頭之井，黑水映照信紙之際，每一筆與鈴分毫不差的筆鋒才會驟然清晰。',
+  },
+};
+
+export function getNamelessLetterStage(act: StoryAct): NamelessLetterStage {
+  return NAMELESS_LETTER_STAGES[act];
+}
 
 export const STORY_ACTS: Record<StoryAct, ActDefinition> = {
   1: {
@@ -445,5 +662,17 @@ export const CODEX_LORE_ENTRIES: CodexLoreEntry[] = [
     title: '源頭之井與金色一瞬',
     category: 'world',
     body: '所有墨皆出於世界盡頭的源頭之井。每當失落的名字被真心歸還，黑白世界會綻放一息短暫而溫熱的金色——那是被世界重新記住的瞬間。然而，黑井從不免費賜予永恆。',
+  },
+  {
+    id: 'lore_synergies',
+    title: '旅人羈絆共鳴',
+    category: 'rules',
+    body: '在營地編組三人行隊時，若帶有宿緣的旅人並肩出陣，將喚醒五組戰術共鳴：鈴與影的「救命之鈴」、燈與角的「唯耳聽見」、鈴與忠的「老信使步調」、咒與骸翁的「名冊舊怨」，以及圓與守的「井脈同源」。',
+  },
+  {
+    id: 'lore_cycles',
+    title: '輪迴墨途與往輪殘影',
+    category: 'world',
+    body: '即便一輪旅途告終，曾歸還入井的名字仍會留在驛站記憶與新輪起點。而前一輪在路上耗盡墨量、徹底歸白的同伴不會憑空消逝——他們將化作荒原裡徘徊的「往輪殘影」，等待下一輪搖鈴而至的故人以溫墨度化喚回。',
   },
 ];

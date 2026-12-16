@@ -4,23 +4,31 @@ import React, {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
 } from 'react';
 import {
   ActiveColorEvent,
   CloakPatch,
   CodexTab,
+  CombatImpactEffect,
+  CombatImpactType,
+  DEFAULT_USER_SETTINGS,
   EndingId,
   FactionId,
   GameState,
+  JourneyLogCategory,
+  JourneyLogEntry,
   MapNode,
   MetaProgress,
   NarrativeEvent,
   RunStats,
+  SaveImportResult,
   SkillDefinition,
   StoryAct,
   TravelerId,
   TravelerState,
+  UserSettings,
 } from '../types/game';
 import {
   CAMP_DIALOGUES,
@@ -36,6 +44,8 @@ import {
 } from '../data';
 import {
   activateLanternReveal,
+  applyCombatStartSynergies,
+  buildSaveExportPayload,
   calculateTravelInkCost,
   createCombatState,
   createInitialMetaProgress,
@@ -45,9 +55,12 @@ import {
   finalizeCycleMeta,
   generateActMap,
   generateMarketInventory,
+  getActiveSynergies,
   getReachableNodeIds,
+  parseSaveImportPayload,
   performCampRest,
   purchaseMarketItem,
+  sanitizeUserSettings,
   selectEventForNode,
   skipTravelerTurn,
 } from '../engine';
@@ -55,10 +68,73 @@ import { inkAudio } from '../audio/inkAudio';
 
 const META_STORAGE_KEY = 'inkbound_pilgrims_meta_v1';
 const RUN_STORAGE_KEY = 'inkbound_pilgrims_run_v1';
+const SETTINGS_STORAGE_KEY = 'inkbound_pilgrims_settings_v1';
+
+let journeyLogUid = 1;
+
+function createJourneyEntry(
+  act: StoryAct,
+  day: number,
+  category: JourneyLogCategory,
+  title: string,
+  detail: string,
+  options?: { sacredGold?: boolean; sacredGreen?: boolean }
+): JourneyLogEntry {
+  journeyLogUid += 1;
+  return {
+    id: `jlog_${Date.now().toString(36)}_${journeyLogUid}`,
+    act,
+    day,
+    category,
+    title,
+    detail,
+    sacredGold: options?.sacredGold,
+    sacredGreen: options?.sacredGreen,
+    timestamp: Date.now(),
+  };
+}
+
+function appendJourneyLog(
+  log: JourneyLogEntry[],
+  entry: JourneyLogEntry
+): JourneyLogEntry[] {
+  const next = [...log, entry];
+  return next.length > 120 ? next.slice(next.length - 120) : next;
+}
+
+function syncSynergies(state: GameState): GameState {
+  return {
+    ...state,
+    activeSynergies: getActiveSynergies(
+      state.activePartyIds,
+      state.travelers,
+      state.combat
+    ),
+  };
+}
 
 // ============================================================================
 // Persistence Helpers
 // ============================================================================
+
+function loadSavedSettings(): UserSettings {
+  try {
+    const raw = localStorage.getItem(SETTINGS_STORAGE_KEY);
+    if (!raw) return { ...DEFAULT_USER_SETTINGS };
+    const parsed = JSON.parse(raw) as Partial<UserSettings>;
+    return sanitizeUserSettings(parsed);
+  } catch {
+    return { ...DEFAULT_USER_SETTINGS };
+  }
+}
+
+function saveSettings(settings: UserSettings): void {
+  try {
+    localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(settings));
+  } catch {
+    // Ignore storage quota / private browsing errors
+  }
+}
 
 function loadSavedMeta(): MetaProgress {
   try {
@@ -94,7 +170,7 @@ function saveMeta(meta: MetaProgress): void {
   }
 }
 
-function loadSavedRun(meta: MetaProgress): GameState | null {
+function loadSavedRun(meta: MetaProgress, settings: UserSettings): GameState | null {
   try {
     const raw = localStorage.getItem(RUN_STORAGE_KEY);
     if (!raw) return null;
@@ -102,15 +178,21 @@ function loadSavedRun(meta: MetaProgress): GameState | null {
     if (!parsed || !parsed.hasActiveRun || !parsed.travelers || !parsed.mapNodes) {
       return null;
     }
-    return {
+    const baseState: GameState = {
       ...(parsed as GameState),
       meta,
+      settings,
+      journeyLog: Array.isArray(parsed.journeyLog) ? parsed.journeyLog : [],
+      activeSynergies: [],
+      letterModalOpen: false,
+      combatImpact: null,
       screen: 'title', // Always open cleanly on title so player chooses Continue or New Run
       activeColorEvent: 'none',
       colorEventBannerText: null,
       showCodex: false,
       toastMessage: null,
     };
+    return syncSynergies(baseState);
   } catch {
     return null;
   }
@@ -127,6 +209,8 @@ function saveActiveRun(state: GameState): void {
       activeColorEvent: 'none',
       colorEventBannerText: null,
       showCodex: false,
+      letterModalOpen: false,
+      combatImpact: null,
       toastMessage: null,
     };
     localStorage.setItem(RUN_STORAGE_KEY, JSON.stringify(snapshot));
@@ -212,12 +296,26 @@ function buildActMapState(act: StoryAct, storyFlags: string[]): {
   };
 }
 
-function createFreshRunState(meta: MetaProgress, audioMuted: boolean): GameState {
+function createFreshRunState(
+  meta: MetaProgress,
+  audioMuted: boolean,
+  settings: UserSettings
+): GameState {
   const { travelers, activePartyIds } = createInitialTravelers(meta);
   const { mapNodes, startNodeId } = buildActMapState(1, []);
   const market = generateMarketInventory(1, [], activePartyIds);
 
-  return {
+  const openingEntry = createJourneyEntry(
+    1,
+    1,
+    'travel',
+    meta.cycleNumber > 1 ? `第 ${meta.cycleNumber} 輪・起點驛站再啟` : '起點驛站啟程',
+    meta.cycleNumber > 1
+      ? `似曾相識的信袋再度交入鈴手中，懷中無名之信的墨跡尚濃（100%）。`
+      : '自起點驛站接過一封沒有收件人的信，須趕在墨跡歸白前送抵源頭之井。'
+  );
+
+  return syncSynergies({
     screen: 'prologue',
     hasActiveRun: true,
     act: 1,
@@ -244,6 +342,11 @@ function createFreshRunState(meta: MetaProgress, audioMuted: boolean): GameState
     seenDialogueIds: [],
     activeCampDialogueId: null,
     journalNotes: ['自起點驛站接過一封沒有收件人的信。墨跡每日漸淡，須趕在歸白前送抵源頭之井。'],
+    journeyLog: [openingEntry],
+    activeSynergies: [],
+    settings,
+    letterModalOpen: false,
+    combatImpact: null,
     activeColorEvent: 'none',
     colorEventBannerText: null,
     currentEndingId: null,
@@ -253,16 +356,17 @@ function createFreshRunState(meta: MetaProgress, audioMuted: boolean): GameState
     showCodex: false,
     codexInitialTab: 'travelers',
     toastMessage: null,
-  };
+  });
 }
 
 function createInitialBootState(): GameState {
   const meta = loadSavedMeta();
-  const saved = loadSavedRun(meta);
+  const settings = loadSavedSettings();
+  const saved = loadSavedRun(meta, settings);
   if (saved) {
     return saved;
   }
-  const fresh = createFreshRunState(meta, false);
+  const fresh = createFreshRunState(meta, false, settings);
   return {
     ...fresh,
     screen: 'title',
@@ -422,6 +526,11 @@ export interface GameContextValue {
   openCodex: (tab?: CodexTab) => void;
   closeCodex: () => void;
   toggleMute: () => void;
+  updateSettings: (patch: Partial<UserSettings>) => void;
+  exportSaveJson: () => string;
+  importSaveJson: (rawJson: string) => SaveImportResult;
+  setLetterModalOpen: (open: boolean) => void;
+  triggerCombatImpact: (type: CombatImpactType) => void;
   clearColorEvent: () => void;
   dismissToast: () => void;
 }
@@ -430,6 +539,27 @@ const GameContext = createContext<GameContextValue | null>(null);
 
 export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [state, setState] = useState<GameState>(() => createInitialBootState());
+  const impactSeqRef = useRef(0);
+  const stateRef = useRef(state);
+  stateRef.current = state;
+
+  const makeImpact = useCallback((type: CombatImpactType): CombatImpactEffect => {
+    impactSeqRef.current += 1;
+    return { type, seq: impactSeqRef.current };
+  }, []);
+
+  // Persist user settings and sync Web Audio BGM/SFX volumes + reduced-motion flag
+  useEffect(() => {
+    saveSettings(state.settings);
+    inkAudio.setBgmVolume?.(state.settings.bgmVolume);
+    inkAudio.setSfxVolume?.(state.settings.sfxVolume);
+    if (typeof document !== 'undefined') {
+      document.documentElement.dataset.reducedMotion = state.settings.reducedMotion
+        ? 'true'
+        : 'false';
+      document.documentElement.dataset.textSpeed = state.settings.textSpeed;
+    }
+  }, [state.settings]);
 
   // Persist active run & meta whenever relevant state changes
   useEffect(() => {
@@ -456,6 +586,7 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
     state.storyFlags,
     state.seenEventIds,
     state.seenDialogueIds,
+    state.journeyLog,
     state.runStats,
   ]);
 
@@ -474,6 +605,7 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
     if (state.screen !== 'combat' || !state.combat || state.combat.phase !== 'enemy_turn') {
       return;
     }
+    const delayMs = state.settings.reducedMotion ? 220 : 520;
     const timer = window.setTimeout(() => {
       setState((prev) => {
         if (!prev.combat || prev.combat.phase !== 'enemy_turn') return prev;
@@ -481,16 +613,21 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
         for (const cue of result.soundCues) {
           inkAudio.play(cue);
         }
-        return {
+        const hadHeavyHit =
+          result.soundCues.includes('hit') &&
+          (prev.combat.isBoss ||
+            result.combat.recentVfx.some((v) => v.kind === 'hurt' && (v.value ?? 0) >= 8));
+        return syncSynergies({
           ...prev,
           combat: result.combat,
           travelers: result.travelers,
-        };
+          combatImpact: hadHeavyHit ? makeImpact('boss_shake') : prev.combatImpact,
+        });
       });
-    }, 520);
+    }, delayMs);
 
     return () => window.clearTimeout(timer);
-  }, [state.screen, state.combat?.phase, state.combat?.turn]);
+  }, [state.screen, state.combat?.phase, state.combat?.turn, state.settings.reducedMotion, makeImpact]);
 
   const enterEndingState = useCallback((prev: GameState, endingId: EndingId): GameState => {
     const endingDef = ENDINGS[endingId];
@@ -517,13 +654,30 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
       inkAudio.play('whisper');
     }
 
+    const endingLog = appendJourneyLog(
+      prev.journeyLog,
+      createJourneyEntry(
+        prev.act,
+        prev.day,
+        'ending',
+        `終幕・${endingDef?.title ?? endingId}`,
+        endingDef?.epilogueSummary ?? '墨途至此落款。',
+        {
+          sacredGold: colorEvent === 'gold_return',
+          sacredGreen: colorEvent === 'green_sprout',
+        }
+      )
+    );
+
     return {
       ...prev,
       screen: 'ending',
       hasActiveRun: false,
       activeEvent: null,
       combat: null,
+      letterModalOpen: false,
       currentEndingId: endingId,
+      journeyLog: endingLog,
       activeColorEvent: colorEvent,
       colorEventBannerText:
         colorEvent === 'gold_return'
@@ -544,7 +698,7 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
         toastMessage: '前路無恙，風聲靜止。',
       };
     }
-    const combat = createCombatState(
+    const baseCombat = createCombatState(
       encounter,
       ENEMIES,
       prev.activePartyIds,
@@ -552,13 +706,19 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
       prev.act,
       createEchoEnemyDefinition
     );
+    const started = applyCombatStartSynergies(baseCombat, prev.travelers, prev.activePartyIds);
     inkAudio.play('whisper');
-    return {
+    for (const cue of started.soundCues) {
+      inkAudio.play(cue);
+    }
+    return syncSynergies({
       ...prev,
       screen: 'combat',
       activeEvent: null,
-      combat,
-    };
+      letterModalOpen: false,
+      travelers: started.travelers,
+      combat: started.combat,
+    });
   }, []);
 
   // ==========================================================================
@@ -568,7 +728,7 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const startNewRun = useCallback(() => {
     inkAudio.unlock();
     inkAudio.play('bell');
-    setState((prev) => createFreshRunState(prev.meta, prev.audioMuted));
+    setState((prev) => createFreshRunState(prev.meta, prev.audioMuted, prev.settings));
   }, []);
 
   const continueRun = useCallback(() => {
@@ -576,7 +736,7 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
     inkAudio.play('page_turn');
     setState((prev) => {
       if (!prev.hasActiveRun) {
-        return createFreshRunState(prev.meta, prev.audioMuted);
+        return createFreshRunState(prev.meta, prev.audioMuted, prev.settings);
       }
       if (prev.combat && prev.combat.phase !== 'victory' && prev.combat.phase !== 'defeat') {
         return { ...prev, screen: 'combat' };
@@ -594,6 +754,7 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
       ...prev,
       screen: 'title',
       showCodex: false,
+      letterModalOpen: false,
     }));
   }, []);
 
@@ -634,9 +795,23 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
         n.id === nodeId ? { ...n, visited: true, revealed: true } : n
       );
 
-      const nextStateBase: GameState = {
+      const nextDay = prev.day + 1;
+      const travelLog = appendJourneyLog(
+        prev.journeyLog,
+        createJourneyEntry(
+          prev.act,
+          nextDay,
+          'travel',
+          `行至「${targetNode.name}」`,
+          `${targetNode.subtitle ? `${targetNode.subtitle}。` : ''}行路耗墨 -${actualSpent}${
+            travelCost.discount > 0 ? `（減免 ${travelCost.discount} 墨）` : ''
+          }。`
+        )
+      );
+
+      const nextStateBase: GameState = syncSynergies({
         ...prev,
-        day: prev.day + 1,
+        day: nextDay,
         letterInk: Math.max(8, prev.letterInk - 4),
         inkReserve,
         travelers,
@@ -645,12 +820,14 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
         activeEvent: null,
         combat: null,
         activeCampDialogueId: null,
+        letterModalOpen: false,
+        journeyLog: travelLog,
         runStats: {
           ...prev.runStats,
           nodesVisited: prev.runStats.nodesVisited + 1,
           inkSpentTotal: prev.runStats.inkSpentTotal + actualSpent,
         },
-      };
+      });
 
       if (areAllActiveFaded(nextStateBase.travelers, nextStateBase.activePartyIds)) {
         return enterEndingState(nextStateBase, 'faded');
@@ -771,19 +948,31 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
         return result.message ? { ...prev, toastMessage: result.message } : prev;
       }
       inkAudio.play('lantern');
-      return {
+      const nextLog = appendJourneyLog(
+        prev.journeyLog,
+        createJourneyEntry(
+          prev.act,
+          prev.day,
+          'travel',
+          '舉燈照顯「未寫之處」',
+          `燈燃墨 -${result.inkCost}，照見隱沒秘徑：${result.revealedNodeNames.join('、')}。`
+        )
+      );
+      return syncSynergies({
         ...prev,
         mapNodes: result.nodes,
         travelers: result.travelers,
+        journeyLog: nextLog,
+        combatImpact: makeImpact('lantern_flash'),
         toastMessage: result.message || prev.toastMessage,
         runStats: {
           ...prev.runStats,
           hiddenNodesLit: prev.runStats.hiddenNodesLit + result.revealedNodeIds.length,
           inkSpentTotal: prev.runStats.inkSpentTotal + result.inkCost,
         },
-      };
+      });
     });
-  }, []);
+  }, [makeImpact]);
 
   const openCampQuickView = useCallback(() => {
     inkAudio.unlock();
@@ -792,6 +981,7 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
       ...prev,
       screen: 'camp',
       activeCampDialogueId: null,
+      letterModalOpen: false,
     }));
   }, []);
 
@@ -969,7 +1159,52 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
         }
       }
 
-      return {
+      let journeyLog = prev.journeyLog;
+      if (reward?.returnName) {
+        journeyLog = appendJourneyLog(
+          journeyLog,
+          createJourneyEntry(
+            prev.act,
+            prev.day,
+            'return',
+            `歸還名字：「${reward.returnName}」`,
+            `於「${prev.activeEvent.event.title}」中選擇「${choice.label}」，令名字重獲記憶。`,
+            {
+              sacredGold: reward.triggerColorEvent === 'gold_return',
+              sacredGreen: reward.triggerColorEvent === 'green_sprout',
+            }
+          )
+        );
+      } else if (reward?.recruitTraveler && TRAVELERS[reward.recruitTraveler]) {
+        const def = TRAVELERS[reward.recruitTraveler];
+        journeyLog = appendJourneyLog(
+          journeyLog,
+          createJourneyEntry(
+            prev.act,
+            prev.day,
+            'recruit',
+            `新旅人同行：${def.name}（${def.title}）`,
+            `於「${prev.activeEvent.event.title}」邀得${def.name}加入墨途同行。`
+          )
+        );
+      } else {
+        journeyLog = appendJourneyLog(
+          journeyLog,
+          createJourneyEntry(
+            prev.act,
+            prev.day,
+            'event',
+            prev.activeEvent.event.title,
+            `抉擇「${choice.label}」${summary.length > 0 ? `：${summary.join('、')}。` : '。'}`,
+            {
+              sacredGold: reward?.triggerColorEvent === 'gold_return',
+              sacredGreen: reward?.triggerColorEvent === 'green_sprout',
+            }
+          )
+        );
+      }
+
+      return syncSynergies({
         ...prev,
         inkReserve,
         letterInk,
@@ -978,6 +1213,7 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
         factions,
         storyFlags,
         journalNotes,
+        journeyLog,
         meta,
         runStats,
         activeColorEvent,
@@ -993,7 +1229,7 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
           pendingChainEventId: choice.chainEventId,
           pendingEndingId: choice.endingId,
         },
-      };
+      });
     });
   }, []);
 
@@ -1054,7 +1290,18 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
           const nextAct = (prev.act + 1) as StoryAct;
           const { mapNodes, startNodeId } = buildActMapState(nextAct, prev.storyFlags);
           const market = generateMarketInventory(nextAct, prev.storyFlags, prev.activePartyIds);
+          const nextActDef = STORY_ACTS[nextAct];
           inkAudio.play('bell');
+          const actLog = appendJourneyLog(
+            prev.journeyLog,
+            createJourneyEntry(
+              nextAct,
+              prev.day,
+              'travel',
+              `踏入第${nextActDef.numeral}幕・${nextActDef.title}`,
+              `${nextActDef.subtitle}（途間蓄墨 +8）。`
+            )
+          );
           return {
             ...prev,
             act: nextAct,
@@ -1065,6 +1312,7 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
             marketItems: market.items,
             marketPriceMultiplier: market.priceMultiplier,
             inkReserve: clamp(prev.inkReserve + 8, 0, prev.maxInkReserve),
+            journeyLog: actLog,
           };
         }
         return enterEndingState(prev, 'delivery');
@@ -1106,10 +1354,21 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
         for (const cue of result.soundCues) {
           inkAudio.play(cue);
         }
-        return {
+
+        let nextImpact = prev.combatImpact;
+        if (skill.type === 'bell' || skill.effects.staggerBlankBeast) {
+          nextImpact = makeImpact('bell_wave');
+        } else if (skill.type === 'lantern' || skill.effects.revealConcealed) {
+          nextImpact = makeImpact('lantern_flash');
+        } else if (prev.combat.isBoss && (skill.effects.damage ?? 0) >= 12) {
+          nextImpact = makeImpact('boss_shake');
+        }
+
+        return syncSynergies({
           ...prev,
           combat: result.combat,
           travelers: result.travelers,
+          combatImpact: nextImpact,
           activeColorEvent:
             result.colorEvent && result.colorEvent !== 'none'
               ? result.colorEvent
@@ -1118,10 +1377,10 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
             ...prev.runStats,
             inkSpentTotal: prev.runStats.inkSpentTotal + result.inkSpent,
           },
-        };
+        });
       });
     },
-    []
+    [makeImpact]
   );
 
   const feedInk = useCallback((casterId: TravelerId, enemyInstanceId: string) => {
@@ -1140,6 +1399,7 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
 
       let meta = prev.meta;
+      let journeyLog = prev.journeyLog;
       let runStats = {
         ...prev.runStats,
         inkSpentTotal: prev.runStats.inkSpentTotal + result.inkSpent,
@@ -1162,7 +1422,19 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
           ...meta,
           returnedNames: dedupeStrings([...meta.returnedNames, result.returnedName]),
         };
-        if (pacifiedEnemy?.isBoss || pacifiedEnemy?.isPreviousCycleEcho) {
+        const isGoldenMoment = Boolean(pacifiedEnemy?.isBoss || pacifiedEnemy?.isPreviousCycleEcho);
+        journeyLog = appendJourneyLog(
+          journeyLog,
+          createJourneyEntry(
+            prev.act,
+            prev.day,
+            'return',
+            `溫墨度化・喚回「${result.returnedName}」`,
+            `${TRAVELERS[casterId]?.name ?? casterId}以身墨平息${pacifiedEnemy?.name ?? '空白獸'}，使其含笑歸白。`,
+            { sacredGold: isGoldenMoment }
+          )
+        );
+        if (isGoldenMoment) {
           activeColorEvent = 'gold_return';
           colorEventBannerText = `金色一瞬・喚回名字「${result.returnedName}」`;
           inkAudio.play('gold_return');
@@ -1171,15 +1443,16 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
         }
       }
 
-      return {
+      return syncSynergies({
         ...prev,
         combat: result.combat,
         travelers: result.travelers,
         meta,
+        journeyLog,
         runStats,
         activeColorEvent,
         colorEventBannerText,
-      };
+      });
     });
   }, []);
 
@@ -1194,11 +1467,11 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
         prev.activePartyIds,
         casterId
       );
-      return {
+      return syncSynergies({
         ...prev,
         combat: result.combat,
         travelers: result.travelers,
-      };
+      });
     });
   }, []);
 
@@ -1258,15 +1531,28 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
         storyFlags = dedupeStrings([...storyFlags, victoryFlag]);
       }
 
-      const nextBase: GameState = {
+      const combatLog = appendJourneyLog(
+        prev.journeyLog,
+        createJourneyEntry(
+          prev.act,
+          prev.day,
+          'combat',
+          `勝過「${combat.title}」`,
+          rewards?.summaryText ?? '平息阻途之影，繼續前行。',
+          { sacredGold: Boolean(rewards && rewards.pacifiedCount > 0 && combat.isBoss) }
+        )
+      );
+
+      const nextBase: GameState = syncSynergies({
         ...prev,
         inkReserve,
         travelers,
         storyFlags,
         meta,
+        journeyLog: combatLog,
         runStats,
         combat: null,
-      };
+      });
 
       const followUpEventId = rewards?.followUpEventId ?? encounterDef?.victoryEventId;
       if (followUpEventId) {
@@ -1301,9 +1587,20 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
     setState((prev) => {
       const result = performCampRest(prev);
       inkAudio.play(result.soundCue);
-      return result.message
-        ? { ...result.nextState, toastMessage: result.message }
-        : result.nextState;
+      const nextLog = result.rested
+        ? appendJourneyLog(
+            result.nextState.journeyLog,
+            createJourneyEntry(
+              result.nextState.act,
+              result.nextState.day,
+              'camp',
+              '營火調息補墨',
+              result.message
+            )
+          )
+        : result.nextState.journeyLog;
+      const withLog = syncSynergies({ ...result.nextState, journeyLog: nextLog });
+      return result.message ? { ...withLog, toastMessage: result.message } : withLog;
     });
   }, []);
 
@@ -1326,14 +1623,14 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
             toastMessage: '出戰小隊至少須保留一名仍有墨跡的旅人，請先補墨或替換其他同伴。',
           };
         }
-        return {
+        return syncSynergies({
           ...prev,
           activePartyIds: nextParty,
           travelers: {
             ...prev.travelers,
             [travelerId]: { ...target, inParty: false },
           },
-        };
+        });
       }
 
       if (prev.activePartyIds.length >= 3) {
@@ -1344,14 +1641,14 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
 
       const nextParty = [...prev.activePartyIds, travelerId];
-      return {
+      return syncSynergies({
         ...prev,
         activePartyIds: nextParty,
         travelers: {
           ...prev.travelers,
           [travelerId]: { ...target, inParty: true },
         },
-      };
+      });
     });
   }, []);
 
@@ -1427,19 +1724,30 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
 
       const toast = notes.length > 0 ? notes.join('・') : `完成夜話「${dialogue.title}」`;
+      const nextLog = appendJourneyLog(
+        prev.journeyLog,
+        createJourneyEntry(
+          prev.act,
+          prev.day,
+          'camp',
+          `營地夜話：「${dialogue.title}」`,
+          notes.length > 0 ? `${dialogue.relationshipTag}——${notes.join('、')}。` : `${dialogue.relationshipTag}。`
+        )
+      );
 
-      return {
+      return syncSynergies({
         ...prev,
         travelers,
         storyFlags,
         seenDialogueIds: dedupeStrings([...prev.seenDialogueIds, dialogueId]),
         activeCampDialogueId: null,
+        journeyLog: nextLog,
         toastMessage: toast,
         runStats: {
           ...prev.runStats,
           patchesEarnedThisRun,
         },
-      };
+      });
     });
   }, []);
 
@@ -1453,13 +1761,29 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const purchaseItem = useCallback((itemId: string) => {
     inkAudio.unlock();
     setState((prev) => {
+      const targetItem = prev.marketItems.find((i) => i.id === itemId);
       const result = purchaseMarketItem(prev, itemId);
       if (result.soundCue) {
         inkAudio.play(result.soundCue);
       }
-      return result.message
-        ? { ...result.nextState, toastMessage: result.message }
-        : result.nextState;
+      const nextLog =
+        result.success && targetItem
+          ? appendJourneyLog(
+              result.nextState.journeyLog,
+              createJourneyEntry(
+                result.nextState.act,
+                result.nextState.day,
+                targetItem.effect.returnName ? 'return' : 'event',
+                targetItem.effect.returnName
+                  ? `市集贖回名字：「${targetItem.effect.returnName}」`
+                  : `行商購得「${targetItem.name}」`,
+                result.message,
+                { sacredGold: Boolean(targetItem.effect.returnName) }
+              )
+            )
+          : result.nextState.journeyLog;
+      const updated = syncSynergies({ ...result.nextState, journeyLog: nextLog });
+      return result.message ? { ...updated, toastMessage: result.message } : updated;
     });
   }, []);
 
@@ -1473,7 +1797,7 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
   }, []);
 
   // ==========================================================================
-  // Endings, Codex, Audio, Overlays
+  // Endings, Codex, Audio, Settings, Save Export/Import, Overlays
   // ==========================================================================
 
   const triggerEnding = useCallback(
@@ -1486,7 +1810,7 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const startNextCycle = useCallback(() => {
     inkAudio.unlock();
     inkAudio.play('bell');
-    setState((prev) => createFreshRunState(prev.meta, prev.audioMuted));
+    setState((prev) => createFreshRunState(prev.meta, prev.audioMuted, prev.settings));
   }, []);
 
   const openCodex = useCallback((tab: CodexTab = 'travelers') => {
@@ -1514,6 +1838,87 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
       audioMuted: nextMuted,
     }));
   }, []);
+
+  const updateSettings = useCallback((patch: Partial<UserSettings>) => {
+    setState((prev) => ({
+      ...prev,
+      settings: sanitizeUserSettings({ ...prev.settings, ...patch }),
+    }));
+  }, []);
+
+  const exportSaveJson = useCallback((): string => {
+    const payload = buildSaveExportPayload(stateRef.current);
+    return JSON.stringify(payload, null, 2);
+  }, []);
+
+  const importSaveJson = useCallback((rawJson: string): SaveImportResult => {
+    const parsed = parseSaveImportPayload(rawJson);
+    if (!parsed.ok) {
+      return { ok: false, message: parsed.message };
+    }
+    const { meta, activeRun, settings } = parsed.payload;
+    const nextSettings = sanitizeUserSettings(settings ?? stateRef.current.settings);
+    saveMeta(meta);
+    saveSettings(nextSettings);
+
+    if (activeRun) {
+      const hydratedRun = syncSynergies({
+        ...activeRun,
+        meta,
+        settings: nextSettings,
+        audioMuted: stateRef.current.audioMuted,
+        screen:
+          activeRun.combat &&
+          activeRun.combat.phase !== 'victory' &&
+          activeRun.combat.phase !== 'defeat'
+            ? 'combat'
+            : activeRun.activeEvent
+              ? 'event'
+              : 'map',
+        showCodex: false,
+        letterModalOpen: false,
+        toastMessage: parsed.message,
+      });
+      saveActiveRun(hydratedRun);
+      setState(hydratedRun);
+    } else {
+      try {
+        localStorage.removeItem(RUN_STORAGE_KEY);
+      } catch {
+        // ignore
+      }
+      const freshTitle = createFreshRunState(meta, stateRef.current.audioMuted, nextSettings);
+      setState({
+        ...freshTitle,
+        screen: 'title',
+        hasActiveRun: false,
+        showCodex: false,
+        toastMessage: parsed.message,
+      });
+    }
+
+    inkAudio.play('bell');
+    return { ok: true, message: parsed.message };
+  }, []);
+
+  const setLetterModalOpen = useCallback((open: boolean) => {
+    inkAudio.unlock();
+    inkAudio.play('page_turn');
+    setState((prev) => ({
+      ...prev,
+      letterModalOpen: open,
+    }));
+  }, []);
+
+  const triggerCombatImpact = useCallback(
+    (type: CombatImpactType) => {
+      setState((prev) => ({
+        ...prev,
+        combatImpact: makeImpact(type),
+      }));
+    },
+    [makeImpact]
+  );
 
   const clearColorEvent = useCallback(() => {
     setState((prev) => {
@@ -1563,6 +1968,11 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
       openCodex,
       closeCodex,
       toggleMute,
+      updateSettings,
+      exportSaveJson,
+      importSaveJson,
+      setLetterModalOpen,
+      triggerCombatImpact,
       clearColorEvent,
       dismissToast,
     }),
@@ -1595,6 +2005,11 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
       openCodex,
       closeCodex,
       toggleMute,
+      updateSettings,
+      exportSaveJson,
+      importSaveJson,
+      setLetterModalOpen,
+      triggerCombatImpact,
       clearColorEvent,
       dismissToast,
     ]

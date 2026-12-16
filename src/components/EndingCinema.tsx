@@ -1,8 +1,9 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { EndingCinemaProps, TravelerId } from '../types/game';
-import { TRAVELERS } from '../data';
+import { TRAVELER_EPILOGUES, TRAVELER_LIST, TRAVELERS } from '../data';
 import { FadingPortrait, InkSymbol } from '../visuals';
 import { inkAudio } from '../audio/inkAudio';
+import { downloadBookmarkPng } from './bookmarkExporter';
 
 function isTravelerId(speaker?: string): speaker is TravelerId {
   return Boolean(speaker && speaker in TRAVELERS);
@@ -14,9 +15,15 @@ export const EndingCinema: React.FC<EndingCinemaProps> = ({
   onStartNextCycle,
   onReturnToTitle,
 }) => {
+  const textSpeed = state.settings?.textSpeed ?? 'normal';
+  const reducedMotion = Boolean(state.settings?.reducedMotion);
+  const isInstantText = textSpeed === 'instant' || reducedMotion;
+
   const [beatIndex, setBeatIndex] = useState(0);
   const [visibleChars, setVisibleChars] = useState(0);
   const [showLedger, setShowLedger] = useState(ending.beats.length === 0);
+  const [bookmarkBusy, setBookmarkBusy] = useState(false);
+  const [bookmarkStatus, setBookmarkStatus] = useState<string | null>(null);
 
   const isGold = ending.colorEvent === 'gold_return';
   const isGreen = ending.colorEvent === 'green_sprout';
@@ -24,29 +31,32 @@ export const EndingCinema: React.FC<EndingCinemaProps> = ({
 
   const currentBeat = ending.beats[Math.min(beatIndex, Math.max(0, ending.beats.length - 1))];
   const fullText = currentBeat?.text ?? '';
-  const isRevealed = !currentBeat || visibleChars >= fullText.length;
+  const isRevealed = !currentBeat || isInstantText || visibleChars >= fullText.length;
 
   useEffect(() => {
     setBeatIndex(0);
     setVisibleChars(0);
     setShowLedger(ending.beats.length === 0);
+    setBookmarkStatus(null);
   }, [ending.id, ending.beats.length]);
 
   useEffect(() => {
     if (showLedger || !currentBeat) return;
-    setVisibleChars(0);
+    setVisibleChars(isInstantText ? fullText.length : 0);
     if (currentBeat.soundCue) {
       inkAudio.play(currentBeat.soundCue);
     }
-  }, [showLedger, beatIndex, currentBeat]);
+  }, [showLedger, beatIndex, currentBeat, isInstantText, fullText.length]);
 
   useEffect(() => {
-    if (showLedger || !currentBeat || visibleChars >= fullText.length) return;
+    if (showLedger || !currentBeat || isInstantText || visibleChars >= fullText.length) return;
+    const step = textSpeed === 'fast' ? 4 : 2;
+    const delay = textSpeed === 'fast' ? 12 : 22;
     const timer = window.setTimeout(() => {
-      setVisibleChars((c) => Math.min(fullText.length, c + 2));
-    }, 22);
+      setVisibleChars((c) => Math.min(fullText.length, c + step));
+    }, delay);
     return () => window.clearTimeout(timer);
-  }, [showLedger, currentBeat, visibleChars, fullText.length]);
+  }, [showLedger, currentBeat, visibleChars, fullText.length, isInstantText, textSpeed]);
 
   const handleAdvanceBeat = useCallback(() => {
     inkAudio.unlock();
@@ -79,6 +89,31 @@ export const EndingCinema: React.FC<EndingCinemaProps> = ({
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [state.showCodex, showLedger, handleAdvanceBeat]);
+
+  const traveledCompanions = useMemo(() => {
+    const recruited = TRAVELER_LIST.filter((def) => state.travelers[def.id]?.recruited);
+    if (recruited.length > 0) return recruited;
+    return state.activePartyIds
+      .map((id) => TRAVELERS[id])
+      .filter((def): def is NonNullable<typeof def> => Boolean(def));
+  }, [state.travelers, state.activePartyIds]);
+
+  const handleDownloadBookmark = useCallback(async () => {
+    if (bookmarkBusy) return;
+    inkAudio.unlock();
+    inkAudio.play('brush');
+    setBookmarkBusy(true);
+    try {
+      const res = await downloadBookmarkPng(state, ending);
+      setBookmarkStatus(
+        `已繪製並下載宣紙行旅書籤（${res.width}×${res.height} PNG · ${res.filename}）`
+      );
+    } catch {
+      setBookmarkStatus('行旅書籤繪製失敗，請再試一次。');
+    } finally {
+      setBookmarkBusy(false);
+    }
+  }, [bookmarkBusy, state, ending]);
 
   // Stage 1: Cinematic Story Beats
   if (!showLedger && currentBeat) {
@@ -121,7 +156,7 @@ export const EndingCinema: React.FC<EndingCinemaProps> = ({
               <InkSymbol id="bell" size={36} gold />
             </div>
           ) : isFaded ? (
-            <div style={{ display: 'flex', gap: 14, justifyContent: 'center' }}>
+            <div style={{ display: 'flex', gap: 14, justifyContent: 'center', flexWrap: 'wrap' }}>
               {state.activePartyIds.map((id) => (
                 <FadingPortrait
                   key={id}
@@ -129,6 +164,7 @@ export const EndingCinema: React.FC<EndingCinemaProps> = ({
                   ink={0}
                   maxInk={state.travelers[id]?.maxInk ?? 30}
                   size="md"
+                  reducedMotion={reducedMotion}
                   showStageSeal={false}
                 />
               ))}
@@ -139,6 +175,7 @@ export const EndingCinema: React.FC<EndingCinemaProps> = ({
               ink={TRAVELERS[portraitId].maxInk}
               maxInk={TRAVELERS[portraitId].maxInk}
               size="lg"
+              reducedMotion={reducedMotion}
               showStageSeal={false}
             />
           ) : (
@@ -209,9 +246,9 @@ export const EndingCinema: React.FC<EndingCinemaProps> = ({
     );
   }
 
-  // Stage 2: Memorial Ledger & Next Cycle CTA
+  // Stage 2: Memorial Ledger, Traveler Epilogues & Keepsake Bookmark Exporter
   const { runStats, meta } = state;
-  const nextCycle = meta.cycleNumber; // finalizeCycleMeta already incremented cycleNumber or holds next cycle — display clear label
+  const nextCycle = meta.cycleNumber;
   const unlockedNames =
     ending.unlocksOnNextCycle?.travelers
       ?.map((id) => TRAVELERS[id]?.name)
@@ -290,6 +327,48 @@ export const EndingCinema: React.FC<EndingCinemaProps> = ({
           </div>
         </div>
 
+        {/* Personalized Traveler Epilogues for recruited companions */}
+        {traveledCompanions.length > 0 && (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
+              <span style={{ fontSize: '0.88rem', fontWeight: 700, letterSpacing: '0.12em' }}>
+                同行旅人終幕後記（{traveledCompanions.length} 人）
+              </span>
+              <span style={{ fontSize: '0.74rem', color: 'var(--ink-pale)' }}>
+                此輪共行白境之夥伴歸宿
+              </span>
+            </div>
+            <div className="ending-epilogues-grid">
+              {traveledCompanions.map((def) => {
+                const epilogue = TRAVELER_EPILOGUES[def.id]?.[ending.id];
+                const tState = state.travelers[def.id];
+                if (!epilogue) return null;
+                return (
+                  <article key={def.id} className="ending-epilogue-card">
+                    <FadingPortrait
+                      travelerId={def.id}
+                      ink={isFaded ? 0 : Math.max(tState?.ink ?? def.maxInk, Math.round(def.maxInk * 0.6))}
+                      maxInk={def.maxInk}
+                      size="xs"
+                      reducedMotion={reducedMotion}
+                      showStageSeal={false}
+                    />
+                    <div style={{ minWidth: 0 }}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                        <strong style={{ fontSize: '0.92rem' }}>{def.name}</strong>
+                        <span style={{ fontSize: '0.72rem', color: 'var(--ink-pale)' }}>
+                          {def.title}
+                        </span>
+                      </div>
+                      <p className="ending-epilogue-text">{epilogue}</p>
+                    </div>
+                  </article>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
         {/* Returned Names Memorial (Sacred Gold) */}
         <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
           <div style={{ fontSize: '0.85rem', fontWeight: 700, letterSpacing: '0.12em' }}>
@@ -349,8 +428,23 @@ export const EndingCinema: React.FC<EndingCinemaProps> = ({
           )}
         </div>
 
+        {bookmarkStatus && (
+          <div className="bookmark-export-status anim-fade-in" role="status" aria-live="polite">
+            {bookmarkStatus}
+          </div>
+        )}
+
         {/* Actions */}
-        <div style={{ display: 'flex', justifyContent: 'center', gap: 14, flexWrap: 'wrap', marginTop: 4 }}>
+        <div style={{ display: 'flex', justifyContent: 'center', gap: 12, flexWrap: 'wrap', marginTop: 4 }}>
+          <button
+            type="button"
+            className="ink-btn ink-btn--lg"
+            disabled={bookmarkBusy}
+            onClick={handleDownloadBookmark}
+          >
+            <InkSymbol id="scroll" size={18} gold={isGold} green={isGreen} />
+            <span>{bookmarkBusy ? '研墨繪製中……' : '繪製行旅書籤 PNG'}</span>
+          </button>
           <button
             type="button"
             className="ink-btn ink-btn--primary ink-btn--lg"

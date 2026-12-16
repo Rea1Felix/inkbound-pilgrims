@@ -15,6 +15,7 @@ import {
   TravelerState,
 } from '../types/game';
 import { getFadingStage } from './combatEngine';
+import { getSynergyTravelDiscount } from './synergies';
 
 export const LANTERN_REVEAL_INK_COST = 6;
 
@@ -913,6 +914,13 @@ export function calculateTravelInkCost(
   if (node.type === 'unwritten' && isActiveAndAlive('deng')) {
     discount += 1;
     reasons.push('燈・提燈引路（-1 墨）');
+  }
+
+  // 鈴 × 忠（老信使步調）：行路耗墨再減 -1（最低 1 墨）
+  const synergyDiscount = getSynergyTravelDiscount(partyIds, travelers);
+  if (synergyDiscount.discount > 0 && synergyDiscount.reason) {
+    discount += synergyDiscount.discount;
+    reasons.push(synergyDiscount.reason);
   }
 
   const totalCost = Math.max(1, baseCost - discount);

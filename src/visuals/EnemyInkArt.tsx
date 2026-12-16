@@ -10,9 +10,11 @@
 import React, { useEffect, useId, useMemo } from 'react';
 import {
   TRAVELER_PORTRAIT_PATHS,
+  resolveAssetUrl,
   type CombatVfxEvent,
   type EnemyInkArtProps,
 } from '../types/game';
+import { PORTRAIT_CALIBRATION } from './FadingPortrait';
 
 const ENEMY_KEYFRAMES_ID = 'ip-enemy-ink-keyframes';
 
@@ -265,7 +267,13 @@ export const EnemyInkArt: React.FC<EnemyInkArtProps> = ({
   const renderArtwork = () => {
     // SPECIAL ROGUELITE CLOSURE: Previous-cycle faded traveler rendered as a hollowed Blank Beast echo!
     if (artId === 'faded_echo' && sourceTravelerId) {
-      const portraitSrc = TRAVELER_PORTRAIT_PATHS[sourceTravelerId];
+      const portraitSrc = resolveAssetUrl(TRAVELER_PORTRAIT_PATHS[sourceTravelerId]);
+      const cal = PORTRAIT_CALIBRATION[sourceTravelerId];
+      // Exact 2:3 image box sized proportionally to EnemyInkArt viewport
+      const echoImgW = Math.round(dims.w * 1.44);
+      const echoImgH = Math.round(echoImgW * 1.5);
+      const echoLeft = (dims.w - echoImgW) / 2;
+      const echoTop = dims.h * 0.5 - echoImgH * 0.51;
       return (
         <div style={{ position: 'relative', width: '100%', height: '100%', overflow: 'hidden' }}>
           <svg
@@ -291,22 +299,62 @@ export const EnemyInkArt: React.FC<EnemyInkArtProps> = ({
               </filter>
             </defs>
           </svg>
-          <img
-            src={portraitSrc}
-            alt="faded echo"
-            draggable={false}
+          <div
             style={{
               position: 'absolute',
-              left: '50%',
-              top: '50%',
-              width: '142%',
-              height: '198%',
-              transform: 'translate(-50%, -51%) scaleX(-1)',
-              objectFit: 'contain',
-              filter: `url(#${echoOutlineId})`,
-              opacity: 0.84,
+              left: echoLeft,
+              top: echoTop,
+              width: echoImgW,
+              height: echoImgH,
+              transform: 'scaleX(-1)',
+              transformOrigin: 'center center',
             }}
-          />
+          >
+            <img
+              src={portraitSrc}
+              alt="faded echo"
+              draggable={false}
+              style={{
+                width: '100%',
+                height: '100%',
+                display: 'block',
+                objectFit: 'fill',
+                filter: `url(#${echoOutlineId})`,
+                opacity: 0.84,
+              }}
+            />
+            {cal && (
+              <svg
+                viewBox="0 0 100 150"
+                preserveAspectRatio="none"
+                aria-hidden="true"
+                style={{
+                  position: 'absolute',
+                  inset: 0,
+                  width: '100%',
+                  height: '100%',
+                  pointerEvents: 'none',
+                }}
+              >
+                {cal.eyes.map((eye, idx) => (
+                  <g key={idx}>
+                    <circle
+                      cx={eye.x}
+                      cy={eye.y * 1.5}
+                      r={(eye.r ?? 1.2) * 1.9}
+                      fill={cal.darkFace ? 'rgba(17,17,17,0.28)' : 'rgba(250,248,243,0.9)'}
+                    />
+                    <circle
+                      cx={eye.x}
+                      cy={eye.y * 1.5}
+                      r={(eye.r ?? 1.2) * 1.08}
+                      fill={cal.darkFace ? '#faf8f3' : '#111111'}
+                    />
+                  </g>
+                ))}
+              </svg>
+            )}
+          </div>
           {/* Eerie unraveling ink-void wisps around the fallen companion */}
           <svg
             viewBox="0 0 180 200"
@@ -320,8 +368,6 @@ export const EnemyInkArt: React.FC<EnemyInkArtProps> = ({
               strokeDasharray="6 5"
               opacity="0.65"
             />
-            <circle cx="80" cy="86" r="2.8" fill="#111111" />
-            <circle cx="98" cy="86" r="2.8" fill="#111111" />
             <GroundTufts y={178} />
           </svg>
         </div>

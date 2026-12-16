@@ -51,6 +51,10 @@ export const EventModal: React.FC<EventModalProps> = ({
   onContinueAfterOutcome,
   onCompleteActTransition,
 }) => {
+  const textSpeed = state.settings?.textSpeed ?? 'normal';
+  const reducedMotion = Boolean(state.settings?.reducedMotion);
+  const isInstantText = textSpeed === 'instant' || reducedMotion;
+
   // ---- Act Transition Mode ----
   const [actBeatIdx, setActBeatIdx] = useState(0);
   const [actChars, setActChars] = useState(0);
@@ -63,23 +67,25 @@ export const EventModal: React.FC<EventModalProps> = ({
   const actBeats = actTransition?.introBeats ?? [];
   const currentActBeat = actBeats[Math.min(actBeatIdx, Math.max(0, actBeats.length - 1))];
   const actFullText = currentActBeat?.text ?? '';
-  const actBeatDone = !currentActBeat || actChars >= actFullText.length;
+  const actBeatDone = !currentActBeat || isInstantText || actChars >= actFullText.length;
 
   useEffect(() => {
     if (!actTransition || !currentActBeat) return;
-    setActChars(0);
+    setActChars(isInstantText ? actFullText.length : 0);
     if (currentActBeat.soundCue) {
       inkAudio.play(currentActBeat.soundCue);
     }
-  }, [actTransition, actBeatIdx, currentActBeat]);
+  }, [actTransition, actBeatIdx, currentActBeat, isInstantText, actFullText.length]);
 
   useEffect(() => {
-    if (!actTransition || !currentActBeat || actChars >= actFullText.length) return;
+    if (!actTransition || !currentActBeat || isInstantText || actChars >= actFullText.length) return;
+    const step = textSpeed === 'fast' ? 4 : 2;
+    const delay = textSpeed === 'fast' ? 10 : 18;
     const t = window.setTimeout(() => {
-      setActChars((c) => Math.min(actFullText.length, c + 2));
-    }, 18);
+      setActChars((c) => Math.min(actFullText.length, c + step));
+    }, delay);
     return () => window.clearTimeout(t);
-  }, [actTransition, currentActBeat, actChars, actFullText.length]);
+  }, [actTransition, currentActBeat, actChars, actFullText.length, isInstantText, textSpeed]);
 
   const handleAdvanceAct = useCallback(() => {
     if (!actTransition) return;
@@ -102,28 +108,33 @@ export const EventModal: React.FC<EventModalProps> = ({
   const [revealedParagraphs, setRevealedParagraphs] = useState(1);
   const outcomeRef = useRef<HTMLDivElement | null>(null);
 
+  const totalParagraphs = event?.paragraphs.length ?? 0;
+
   useEffect(() => {
-    setRevealedParagraphs(1);
-  }, [event?.id]);
+    setRevealedParagraphs(isInstantText ? Math.max(1, totalParagraphs) : 1);
+  }, [event?.id, isInstantText, totalParagraphs]);
 
   useEffect(() => {
     if (!activeEvent?.resolvedChoiceId) return;
     const raf = window.requestAnimationFrame(() => {
-      outcomeRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      outcomeRef.current?.scrollIntoView({
+        behavior: reducedMotion ? 'auto' : 'smooth',
+        block: 'nearest',
+      });
     });
     return () => window.cancelAnimationFrame(raf);
-  }, [activeEvent?.resolvedChoiceId]);
+  }, [activeEvent?.resolvedChoiceId, reducedMotion]);
 
-  const totalParagraphs = event?.paragraphs.length ?? 0;
-  const allParagraphsRevealed = revealedParagraphs >= totalParagraphs;
+  const allParagraphsRevealed = isInstantText || revealedParagraphs >= totalParagraphs;
 
   useEffect(() => {
     if (!event || activeEvent?.resolvedChoiceId || allParagraphsRevealed) return;
+    const delay = textSpeed === 'fast' ? 140 : 340;
     const timer = window.setTimeout(() => {
       setRevealedParagraphs((n) => Math.min(totalParagraphs, n + 1));
-    }, 340);
+    }, delay);
     return () => window.clearTimeout(timer);
-  }, [event, activeEvent?.resolvedChoiceId, allParagraphsRevealed, totalParagraphs, revealedParagraphs]);
+  }, [event, activeEvent?.resolvedChoiceId, allParagraphsRevealed, totalParagraphs, revealedParagraphs, textSpeed]);
 
   // Compute total spendable ink (reserve + active party body ink)
   const totalPartyBodyInk = useMemo(() => {
@@ -256,6 +267,7 @@ export const EventModal: React.FC<EventModalProps> = ({
               ink={state.travelers[beatPortraitId]?.ink ?? TRAVELERS[beatPortraitId].maxInk}
               maxInk={state.travelers[beatPortraitId]?.maxInk ?? TRAVELERS[beatPortraitId].maxInk}
               size="md"
+              reducedMotion={reducedMotion}
               showStageSeal={false}
             />
           )}
@@ -355,6 +367,7 @@ export const EventModal: React.FC<EventModalProps> = ({
               maxInk={portraitState?.recruited ? portraitState.maxInk : portraitDef.maxInk}
               size="lg"
               active
+              reducedMotion={reducedMotion}
               showStageSeal={Boolean(portraitState?.recruited)}
             />
           ) : event.enemyArtId ? (

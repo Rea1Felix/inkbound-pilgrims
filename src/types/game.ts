@@ -30,6 +30,17 @@ export const TRAVELER_PORTRAIT_PATHS: Record<TravelerId, string> = {
   zhong: '/assets/characters/11-dog-courier.webp',
 };
 
+/** Resolve public/ asset path against Vite BASE_URL (supports '/' and '/inkbound-pilgrims/') */
+export function resolveAssetUrl(path: string): string {
+  const base =
+    (typeof import.meta !== 'undefined' &&
+      (import.meta as unknown as { env?: { BASE_URL?: string } }).env?.BASE_URL) ||
+    '/';
+  const normalizedBase = base.endsWith('/') ? base : `${base}/`;
+  const trimmed = path.replace(/^\/+/, '');
+  return `${normalizedBase}${trimmed}`;
+}
+
 /** 褪色五階（含滿墨狀態）：滿(>75%) → 淡(50-75%) → 缺(25-50%) → 輪(1-25%) → 白(0%) */
 export type FadingStage = 'vivid' | 'pale' | 'missing' | 'outline' | 'white';
 
@@ -344,6 +355,32 @@ export interface CombatEncounterDefinition {
   backgroundMood?: MapNodeType;
 }
 
+export type SynergyId =
+  | 'ling_ying'
+  | 'deng_jiao'
+  | 'ling_zhong'
+  | 'zhou_haiweng'
+  | 'yuan_shou';
+
+export interface SynergyDefinition {
+  id: SynergyId;
+  name: string;
+  subtitle: string;
+  pair: [TravelerId, TravelerId];
+  shortEffect: string;
+  description: string;
+  loreLine: string;
+  icon: InkSymbolId;
+}
+
+export interface ActiveSynergyState {
+  id: SynergyId;
+  definition: SynergyDefinition;
+  active: boolean;
+  triggeredThisTurn?: boolean;
+  readyLabel?: string;
+}
+
 export interface SkillPreviewResult {
   canCast: boolean;
   reason?: string;
@@ -355,6 +392,32 @@ export interface SkillPreviewResult {
   projectedStage: FadingStage;
   willDeepenFade: boolean;
   willFadeToWhite: boolean;
+  warningText?: string;
+  // v1.0.0 expanded tactical hover prediction fields
+  estimatedDamageMin?: number;
+  estimatedDamageMax?: number;
+  estimatedHealInk?: number;
+  estimatedShield?: number;
+  willStagger?: boolean;
+  willRevealConcealed?: boolean;
+  willPacify?: boolean;
+  projectedTargetInk?: number;
+  projectedTargetFed?: number;
+  synergyBonusLabel?: string;
+}
+
+export interface FeedInkPreview {
+  canFeed: boolean;
+  reason?: string;
+  inkCost: number;
+  projectedInk: number;
+  projectedStage: FadingStage;
+  willDeepenFade: boolean;
+  feedGain: number;
+  willPacify: boolean;
+  projectedTargetInk?: number;
+  projectedTargetFed?: number;
+  synergyBonusLabel?: string;
   warningText?: string;
 }
 
@@ -407,6 +470,14 @@ export interface CombatState {
   log: CombatLogEntry[];
   recentVfx: CombatVfxEvent[];
   rewards?: CombatRewards;
+  // v1.0.0 companion synergy combat flags
+  activeSynergies?: SynergyId[];
+  bellRungThisTurn?: boolean;
+  yingBellSynergyCharged?: boolean;
+  lanternLitThisTurn?: boolean;
+  jiaoLanternSynergyCharged?: boolean;
+  yuanBurstTriggeredThisTurn?: boolean;
+  synergyTriggeredThisTurn?: SynergyId[];
 }
 
 // ============================================================================
@@ -655,7 +726,81 @@ export interface ActiveEventState {
   pendingEndingId?: EndingId;
 }
 
-export type CodexTab = 'travelers' | 'names' | 'endings' | 'rules';
+export type JourneyLogCategory =
+  | 'travel'
+  | 'event'
+  | 'combat'
+  | 'return'
+  | 'recruit'
+  | 'camp'
+  | 'ending';
+
+export interface JourneyLogEntry {
+  id: string;
+  act: StoryAct;
+  day: number;
+  category: JourneyLogCategory;
+  title: string;
+  detail: string;
+  sacredGold?: boolean;
+  sacredGreen?: boolean;
+  timestamp?: number;
+}
+
+export type TextSpeed = 'normal' | 'fast' | 'instant';
+
+export interface UserSettings {
+  bgmVolume: number; // 0..1
+  sfxVolume: number; // 0..1
+  textSpeed: TextSpeed;
+  reducedMotion: boolean;
+}
+
+export const DEFAULT_USER_SETTINGS: UserSettings = {
+  bgmVolume: 0.65,
+  sfxVolume: 0.85,
+  textSpeed: 'normal',
+  reducedMotion: false,
+};
+
+export interface NamelessLetterStage {
+  act: StoryAct;
+  title: string;
+  sealText: string;
+  lines: string[];
+  revealedTruthLines?: string[];
+  inkHint: string;
+}
+
+export type TravelerEpilogueMap = Record<TravelerId, Record<EndingId, string>>;
+
+export interface SaveExportPayload {
+  version: string;
+  exportedAt: string;
+  meta: MetaProgress;
+  activeRun: GameState | null;
+  settings?: UserSettings;
+}
+
+export interface SaveImportResult {
+  ok: boolean;
+  message: string;
+}
+
+export type CombatImpactType = 'bell_wave' | 'lantern_flash' | 'boss_shake' | 'none';
+
+export interface CombatImpactEffect {
+  type: CombatImpactType;
+  seq: number;
+}
+
+export type CodexTab =
+  | 'travelers'
+  | 'names'
+  | 'endings'
+  | 'rules'
+  | 'chronicle'
+  | 'settings';
 
 export interface GameState {
   screen: GameScreen;
@@ -679,6 +824,11 @@ export interface GameState {
   seenDialogueIds: string[];
   activeCampDialogueId: string | null;
   journalNotes: string[];
+  journeyLog: JourneyLogEntry[];
+  activeSynergies: ActiveSynergyState[];
+  settings: UserSettings;
+  letterModalOpen: boolean;
+  combatImpact?: CombatImpactEffect | null;
   activeColorEvent: ActiveColorEvent;
   colorEventBannerText: string | null;
   currentEndingId: EndingId | null;
@@ -697,11 +847,13 @@ export interface GameState {
 export interface InkAudioController {
   unlock(): void;
   play(cue: SoundCue): void;
-  setAmbience(mood: AmbienceMood): void;
+  setAmbience(mood: AmbienceMood, act?: StoryAct): void;
   setMuted(muted: boolean): void;
   isMuted(): boolean;
   toggleMute(): boolean;
   setVolume(vol: number): void;
+  setBgmVolume?(vol: number): void;
+  setSfxVolume?(vol: number): void;
 }
 
 export interface InkPaperCanvasProps {
@@ -711,7 +863,33 @@ export interface InkPaperCanvasProps {
   colorEvent: ActiveColorEvent;
   colorEventBannerText?: string | null;
   averageInkRatio?: number; // 0..1 controls world whiteness / fading intensity
+  impactEffect?: CombatImpactEffect | null;
+  reducedMotion?: boolean;
   onColorEventComplete?: () => void;
+}
+
+export interface InkTransitionCurtainProps {
+  transitionKey: string;
+  reducedMotion?: boolean;
+  durationMs?: number;
+}
+
+export interface CloakPatchCanvasProps {
+  patches: CloakPatch[];
+  selectedPatchId?: string | null;
+  onSelectPatch?: (patch: CloakPatch) => void;
+  compact?: boolean;
+  className?: string;
+}
+
+export interface NamelessLetterArtProps {
+  act: StoryAct;
+  letterInk: number;
+  stage: NamelessLetterStage;
+  truthRevealed?: boolean;
+  cycleNumber?: number;
+  onClose?: () => void;
+  className?: string;
 }
 
 export interface FadingPortraitProps {
@@ -720,6 +898,8 @@ export interface FadingPortraitProps {
   maxInk: number;
   size?: 'xs' | 'sm' | 'md' | 'lg' | 'xl';
   active?: boolean;
+  unmet?: boolean;
+  reducedMotion?: boolean;
   vfx?: CombatVfxEvent | null;
   showStageSeal?: boolean;
   flipHorizontal?: boolean;
@@ -760,6 +940,8 @@ export interface PrologueViewProps {
   beats: StorySceneBeat[];
   cycleNumber: number;
   returnedNamesCount: number;
+  textSpeed?: TextSpeed;
+  reducedMotion?: boolean;
   onComplete: () => void;
   onSkip: () => void;
 }
@@ -770,6 +952,7 @@ export interface RouteMapViewProps {
   onUseLantern: () => void;
   onOpenCampQuickView: () => void;
   onOpenCodex: (tab?: CodexTab) => void;
+  onOpenLetter?: () => void;
   onToggleMute: () => void;
   onReturnTitle: () => void;
 }
@@ -781,6 +964,7 @@ export interface CombatViewProps {
   onSkipTurn: (casterId: TravelerId) => void;
   onFinishCombat: () => void;
   onFadedDefeat: () => void;
+  onTriggerImpact?: (type: CombatImpactType) => void;
 }
 
 export interface EventModalProps {
@@ -801,6 +985,7 @@ export interface CampViewProps {
   onCloseDialogue: () => void;
   onPurchaseItem: (itemId: string) => void;
   onLeaveCamp: () => void;
+  onOpenLetter?: () => void;
 }
 
 export interface EndingCinemaProps {
@@ -814,4 +999,7 @@ export interface CodexModalProps {
   state: GameState;
   initialTab: CodexTab;
   onClose: () => void;
+  onUpdateSettings?: (patch: Partial<UserSettings>) => void;
+  onExportSave?: () => string;
+  onImportSave?: (rawJson: string) => SaveImportResult;
 }

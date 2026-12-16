@@ -17,14 +17,24 @@ import {
   FADING_STAGE_META,
   FadedEchoRecord,
   FadingStage,
+  FeedInkPreview,
   MetaProgress,
   SkillDefinition,
   SkillPreviewResult,
   SoundCue,
   StoryAct,
+  SynergyId,
   TravelerId,
   TravelerState,
 } from '../types/game';
+import {
+  SYNERGY_DEFINITIONS,
+  evaluateSkillSynergyModifiers,
+  getActiveSynergyIds,
+  getSynergyOpeningInkRecovery,
+} from './synergies';
+
+export type { FeedInkPreview };
 
 export const DEFAULT_FEED_INK_AMOUNT = 6;
 
@@ -79,18 +89,6 @@ export interface CombatActionResult {
 export interface FeedInkResult extends CombatActionResult {
   pacifiedNow: boolean;
   returnedName?: string;
-}
-
-export interface FeedInkPreview {
-  canFeed: boolean;
-  reason?: string;
-  inkCost: number;
-  projectedInk: number;
-  projectedStage: FadingStage;
-  willDeepenFade: boolean;
-  feedGain: number;
-  willPacify: boolean;
-  warningText?: string;
 }
 
 // ============================================================================
@@ -520,6 +518,19 @@ export function createCombatState(
     });
   }
 
+  const activeSynergies = getActiveSynergyIds(partyIds);
+  if (activeSynergies.length > 0) {
+    const names = activeSynergies
+      .map((id) => `${SYNERGY_DEFINITIONS[id].subtitle}「${SYNERGY_DEFINITIONS[id].name}」`)
+      .join('、');
+    log.push({
+      id: nextUid('log'),
+      turn: 1,
+      text: `隊伍羈絆共鳴就緒：${names}。`,
+      tone: 'mercy',
+    });
+  }
+
   return {
     encounterId: encounter.id,
     title: encounter.title,
@@ -532,6 +543,78 @@ export function createCombatState(
     enemies,
     log,
     recentVfx: [],
+    activeSynergies,
+    bellRungThisTurn: false,
+    yingBellSynergyCharged: false,
+    lanternLitThisTurn: false,
+    jiaoLanternSynergyCharged: false,
+    yuanBurstTriggeredThisTurn: false,
+    synergyTriggeredThisTurn: [],
+  };
+}
+
+/**
+ * Applies battle-opening companion synergies (e.g. 鈴×忠「老信使步調」+2 Ink to living squad).
+ */
+export function applyCombatStartSynergies(
+  combat: CombatState,
+  travelers: Record<TravelerId, TravelerState>,
+  activePartyIds: TravelerId[]
+): {
+  combat: CombatState;
+  travelers: Record<TravelerId, TravelerState>;
+  soundCues: SoundCue[];
+} {
+  const activeSynergies = getActiveSynergyIds(activePartyIds, travelers);
+  const opening = getSynergyOpeningInkRecovery(activePartyIds, travelers);
+  if (opening.amount <= 0) {
+    return {
+      combat: { ...combat, activeSynergies },
+      travelers,
+      soundCues: [],
+    };
+  }
+
+  const nextTravelers: Record<TravelerId, TravelerState> = { ...travelers };
+  const now = Date.now();
+  const vfx: CombatVfxEvent[] = [...combat.recentVfx];
+  let anyRecovered = false;
+
+  for (const id of activePartyIds) {
+    const t = nextTravelers[id];
+    if (!t || t.ink <= 0) continue;
+    const nextInk = clamp(t.ink + opening.amount, 0, t.maxInk);
+    if (nextInk > t.ink) anyRecovered = true;
+    nextTravelers[id] = {
+      ...t,
+      ink: nextInk,
+    };
+    vfx.push({
+      id: nextUid('vfx'),
+      kind: 'heal',
+      targetSide: 'ally',
+      targetId: id,
+      value: opening.amount,
+      timestamp: now,
+    });
+  }
+
+  const nextTriggered: SynergyId[] = opening.synergyId
+    ? (dedupeStrings([...(combat.synergyTriggeredThisTurn ?? []), opening.synergyId]) as SynergyId[])
+    : (combat.synergyTriggeredThisTurn ?? []);
+
+  return {
+    combat: {
+      ...combat,
+      activeSynergies,
+      synergyTriggeredThisTurn: nextTriggered,
+      recentVfx: vfx,
+      log: opening.logText
+        ? appendLog(combat.log, combat.turn, opening.logText, 'mercy')
+        : combat.log,
+    },
+    travelers: nextTravelers,
+    soundCues: anyRecovered ? ['ink_mend'] : [],
   };
 }
 
@@ -539,14 +622,131 @@ export function createCombatState(
 // Pre-Cast Skill & Feed-Ink Preview (Three-in-One Ink Economy Warning!)
 // ============================================================================
 
+function computePredictedEnemyHit(
+  caster: TravelerState,
+  enemy: CombatEnemyState,
+  skill: SkillDefinition,
+  damageMultiplierFromSynergy: number,
+  armorBreakShield: number,
+  extraFlatDamage: number
+): {
+  totalDamage: number;
+  projectedInk: number;
+  willRevealConcealed: boolean;
+  willStagger: boolean;
+  willPacify: boolean;
+  projectedFed: number;
+} {
+  const preStage = getFadingStage(caster.ink, caster.maxInk);
+  const casterMods = getFadingModifiers(preStage, caster.id);
+  const effects = skill.effects;
+
+  const willRevealByLantern = Boolean(
+    enemy.concealed && (effects.revealConcealed || skill.type === 'lantern')
+  );
+  const willRevealByBell = Boolean(
+    enemy.concealed && enemy.isBlankBeast && (effects.staggerBlankBeast || skill.type === 'bell')
+  );
+  const willRevealConcealed = willRevealByLantern || willRevealByBell;
+
+  let willStagger = false;
+  if ((effects.staggerBlankBeast || skill.type === 'bell') && enemy.isBlankBeast) {
+    if (!enemy.isBoss) {
+      willStagger = true;
+    } else {
+      willStagger =
+        enemy.currentIntent.type === 'devour_name' ||
+        enemy.currentIntent.type === 'ritual' ||
+        enemy.currentIntent.type === 'conceal';
+    }
+  }
+
+  let workingShield = Math.max(0, enemy.shield - armorBreakShield);
+  let workingInk = enemy.ink;
+  let totalDamage = 0;
+
+  const simHit = (
+    rawAmount: number,
+    options?: { ignoreConceal?: boolean; bonusIfRevealed?: boolean }
+  ) => {
+    let dmg = Math.max(
+      1,
+      Math.round(rawAmount * casterMods.damageMultiplier * damageMultiplierFromSynergy) +
+        caster.inspiredBonus
+    );
+    if (caster.cursedTurns > 0) {
+      dmg = Math.max(1, Math.round(dmg * 0.85));
+    }
+    const stillConcealed = enemy.concealed && !willRevealConcealed;
+    if (stillConcealed && !options?.ignoreConceal) {
+      dmg = Math.max(1, Math.floor(dmg * 0.5));
+    } else if (options?.bonusIfRevealed) {
+      dmg = Math.round(dmg * 1.3);
+    }
+
+    let remaining = dmg;
+    if (workingShield > 0) {
+      const absorbed = Math.min(workingShield, remaining);
+      workingShield -= absorbed;
+      remaining -= absorbed;
+    }
+    workingInk = Math.max(0, workingInk - remaining);
+    totalDamage += remaining;
+  };
+
+  if (effects.damage && effects.damage > 0) {
+    simHit(effects.damage, {
+      ignoreConceal: Boolean(
+        effects.revealConcealed || skill.type === 'lantern' || skill.type === 'bell'
+      ),
+      bonusIfRevealed: willRevealByLantern,
+    });
+  }
+
+  if (effects.stealInk && effects.stealInk > 0 && workingInk > 0) {
+    simHit(effects.stealInk, { ignoreConceal: true });
+  }
+
+  if (extraFlatDamage > 0 && workingInk > 0) {
+    const pierced = Math.min(workingInk, extraFlatDamage);
+    workingInk = Math.max(0, workingInk - pierced);
+    totalDamage += pierced;
+  }
+
+  let projectedFed = enemy.fedProgress;
+  let willPacify = false;
+  if (effects.feedAmount && effects.feedAmount > 0 && enemy.fedThreshold > 0 && workingInk > 0) {
+    const feedGain = effects.feedAmount + caster.inspiredBonus;
+    projectedFed = Math.min(enemy.fedThreshold, enemy.fedProgress + feedGain);
+    willPacify = projectedFed >= enemy.fedThreshold;
+  }
+
+  return {
+    totalDamage,
+    projectedInk: workingInk,
+    willRevealConcealed,
+    willStagger,
+    willPacify,
+    projectedFed,
+  };
+}
+
 export function previewSkillOutcome(
   skill: SkillDefinition,
   caster: TravelerState,
-  combat?: CombatState
+  combat?: CombatState,
+  targetEnemy?: CombatEnemyState,
+  partyIds?: TravelerId[],
+  travelers?: Record<TravelerId, TravelerState>
 ): SkillPreviewResult {
   const currentStage = getFadingStage(caster.ink, caster.maxInk);
-  const inkCost = Math.max(0, skill.costInk);
-  const projectedInk = Math.max(0, caster.ink - inkCost);
+  const synergyMods = evaluateSkillSynergyModifiers(caster.id, skill, combat, partyIds, travelers);
+  const inkCost = synergyMods.effectiveInkCost;
+  const rawPostCastInk = Math.max(0, caster.ink - inkCost);
+  const projectedInk =
+    caster.ink >= inkCost && synergyMods.yuanShouRecoverInk > 0
+      ? clamp(rawPostCastInk + synergyMods.yuanShouRecoverInk, 0, caster.maxInk)
+      : rawPostCastInk;
   const projectedStage = getFadingStage(projectedInk, caster.maxInk);
   const willDeepenFade = FADING_RANK[projectedStage] > FADING_RANK[currentStage];
   const willFadeToWhite = projectedStage === 'white' && currentStage !== 'white';
@@ -563,6 +763,7 @@ export function previewSkillOutcome(
       projectedStage: 'white',
       willDeepenFade: false,
       willFadeToWhite: false,
+      synergyBonusLabel: synergyMods.synergyBonusLabel,
     };
   }
 
@@ -579,6 +780,7 @@ export function previewSkillOutcome(
         projectedStage,
         willDeepenFade,
         willFadeToWhite,
+        synergyBonusLabel: synergyMods.synergyBonusLabel,
       };
     }
     if (combat.actedTravelerIds.includes(caster.id)) {
@@ -593,6 +795,7 @@ export function previewSkillOutcome(
         projectedStage,
         willDeepenFade,
         willFadeToWhite,
+        synergyBonusLabel: synergyMods.synergyBonusLabel,
       };
     }
   }
@@ -609,6 +812,7 @@ export function previewSkillOutcome(
       projectedStage: currentStage,
       willDeepenFade: false,
       willFadeToWhite: false,
+      synergyBonusLabel: synergyMods.synergyBonusLabel,
     };
   }
 
@@ -618,6 +822,71 @@ export function previewSkillOutcome(
   } else if (willDeepenFade) {
     warningText = `⚠ 施放後進入「${FADING_STAGE_META[projectedStage].char}」階段（墨量 ${caster.ink} → ${projectedInk}）`;
   }
+
+  // Compute tactical target prediction fields
+  let estimatedDamageMin: number | undefined;
+  let estimatedDamageMax: number | undefined;
+  let willStagger = false;
+  let willRevealConcealed = false;
+  let willPacify = false;
+  let projectedTargetInk: number | undefined;
+  let projectedTargetFed: number | undefined;
+
+  const activeEnemies = combat ? combat.enemies.filter(isEnemyActive) : [];
+  const candidateTargets: CombatEnemyState[] =
+    skill.targetType === 'all_enemies'
+      ? activeEnemies
+      : skill.targetType === 'single_enemy'
+        ? targetEnemy && isEnemyActive(targetEnemy)
+          ? [targetEnemy]
+          : activeEnemies[0]
+            ? [activeEnemies[0]]
+            : []
+        : [];
+
+  if (candidateTargets.length > 0) {
+    const preds = candidateTargets.map((enemy) =>
+      computePredictedEnemyHit(
+        caster,
+        enemy,
+        skill,
+        synergyMods.damageMultiplier,
+        synergyMods.armorBreakShield,
+        synergyMods.extraFlatDamage
+      )
+    );
+    const hasDamagePotential =
+      (skill.effects.damage ?? 0) > 0 ||
+      (skill.effects.stealInk ?? 0) > 0 ||
+      synergyMods.extraFlatDamage > 0;
+    if (hasDamagePotential) {
+      estimatedDamageMin = Math.min(...preds.map((p) => p.totalDamage));
+      estimatedDamageMax = Math.max(...preds.map((p) => p.totalDamage));
+    }
+    willStagger = preds.some((p) => p.willStagger);
+    willRevealConcealed = preds.some((p) => p.willRevealConcealed);
+    willPacify = preds.some((p) => p.willPacify);
+
+    const primaryIdx = targetEnemy
+      ? Math.max(0, candidateTargets.findIndex((e) => e.instanceId === targetEnemy.instanceId))
+      : 0;
+    projectedTargetInk = preds[primaryIdx]?.projectedInk;
+    projectedTargetFed = preds[primaryIdx]?.projectedFed;
+  } else if (skill.effects.revealConcealed && activeEnemies.some((e) => e.concealed)) {
+    willRevealConcealed = true;
+  }
+
+  const estimatedHealInk =
+    skill.effects.healInk && skill.effects.healInk > 0
+      ? Math.max(1, Math.round(skill.effects.healInk + caster.inspiredBonus * 0.5))
+      : synergyMods.yuanShouRecoverInk > 0
+        ? synergyMods.yuanShouRecoverInk
+        : undefined;
+
+  const estimatedShield =
+    (skill.effects.shield ?? 0) + synergyMods.yuanShouShield > 0
+      ? (skill.effects.shield ?? 0) + synergyMods.yuanShouShield
+      : undefined;
 
   return {
     canCast: true,
@@ -630,6 +899,16 @@ export function previewSkillOutcome(
     willDeepenFade,
     willFadeToWhite,
     warningText,
+    estimatedDamageMin,
+    estimatedDamageMax,
+    estimatedHealInk,
+    estimatedShield,
+    willStagger,
+    willRevealConcealed,
+    willPacify,
+    projectedTargetInk,
+    projectedTargetFed,
+    synergyBonusLabel: synergyMods.synergyBonusLabel,
   };
 }
 
@@ -651,6 +930,8 @@ export function previewFeedInkOutcome(
       willDeepenFade: false,
       feedGain: 0,
       willPacify: false,
+      projectedTargetInk: target.ink,
+      projectedTargetFed: target.fedProgress,
     };
   }
 
@@ -664,6 +945,8 @@ export function previewFeedInkOutcome(
       willDeepenFade: false,
       feedGain: 0,
       willPacify: false,
+      projectedTargetInk: target.ink,
+      projectedTargetFed: target.fedProgress,
     };
   }
 
@@ -677,6 +960,8 @@ export function previewFeedInkOutcome(
       willDeepenFade: false,
       feedGain: 0,
       willPacify: false,
+      projectedTargetInk: target.ink,
+      projectedTargetFed: target.fedProgress,
     };
   }
 
@@ -690,6 +975,8 @@ export function previewFeedInkOutcome(
       willDeepenFade: false,
       feedGain: 0,
       willPacify: false,
+      projectedTargetInk: target.ink,
+      projectedTargetFed: target.fedProgress,
     };
   }
 
@@ -700,7 +987,8 @@ export function previewFeedInkOutcome(
   const affinityBonus =
     caster.id === 'ling' || caster.id === 'shou' || caster.id === 'jiao' ? 3 : 0;
   const feedGain = inkCost * 2 + affinityBonus + caster.inspiredBonus;
-  const willPacify = target.fedProgress + feedGain >= target.fedThreshold;
+  const projectedTargetFed = Math.min(target.fedThreshold, target.fedProgress + feedGain);
+  const willPacify = projectedTargetFed >= target.fedThreshold;
 
   const warningText = willDeepenFade
     ? `⚠ 餵墨後進入「${FADING_STAGE_META[projectedStage].char}」階段（墨量 ${caster.ink} → ${projectedInk}）`
@@ -714,6 +1002,8 @@ export function previewFeedInkOutcome(
     willDeepenFade,
     feedGain,
     willPacify,
+    projectedTargetInk: target.ink,
+    projectedTargetFed,
     warningText,
   };
 }
@@ -857,7 +1147,14 @@ export function executePlayerSkill(
     };
   }
 
-  const preview = previewSkillOutcome(skill, caster, combat);
+  const synergyMods = evaluateSkillSynergyModifiers(
+    casterId,
+    skill,
+    combat,
+    activePartyIds,
+    travelers
+  );
+  const preview = previewSkillOutcome(skill, caster, combat, undefined, activePartyIds, travelers);
   if (!preview.canCast) {
     return {
       combat,
@@ -881,15 +1178,23 @@ export function executePlayerSkill(
   const preStage = getFadingStage(caster.ink, caster.maxInk);
   const casterMods = getFadingModifiers(preStage, casterId);
 
-  // Spend caster's Ink (Three-in-One Ink Economy)
+  // Spend caster's Ink (Three-in-One Ink Economy + Synergy Cost Discounts)
   const inkSpent = preview.inkCost;
-  const postCastInk = Math.max(0, caster.ink - inkSpent);
+  const rawPostCastInk = Math.max(0, caster.ink - inkSpent);
+  const postCastInk =
+    synergyMods.yuanShouRecoverInk > 0 && nextTravelers.shou?.ink > 0
+      ? clamp(rawPostCastInk + synergyMods.yuanShouRecoverInk, 0, caster.maxInk)
+      : rawPostCastInk;
   const postStage = getFadingStage(postCastInk, caster.maxInk);
   const inspiredBonus = caster.inspiredBonus;
 
   nextTravelers[casterId] = {
     ...caster,
     ink: postCastInk,
+    shield:
+      synergyMods.yuanShouShield > 0 && nextTravelers.shou?.ink > 0
+        ? caster.shield + synergyMods.yuanShouShield
+        : caster.shield,
     inspiredBonus: 0, // Consume inspire bonus on action
     fadedCount: postCastInk === 0 && caster.ink > 0 ? caster.fadedCount + 1 : caster.fadedCount,
   };
@@ -901,13 +1206,17 @@ export function executePlayerSkill(
     fadingStageChanged.push({ travelerId: casterId, from: preStage, to: postStage });
   }
 
-  // Helper to deal ink damage to an enemy (respecting shield, concealment, fading, curse)
+  // Helper to deal ink damage to an enemy (respecting shield, concealment, fading, curse, synergy)
   const applyDamageToEnemy = (
     enemy: CombatEnemyState,
     rawAmount: number,
     options?: { ignoreConceal?: boolean; bonusIfRevealed?: boolean }
   ): { enemy: CombatEnemyState; inkDamage: number; wasConcealedReduced: boolean } => {
-    let dmg = Math.max(1, Math.round(rawAmount * casterMods.damageMultiplier) + inspiredBonus);
+    let dmg = Math.max(
+      1,
+      Math.round(rawAmount * casterMods.damageMultiplier * synergyMods.damageMultiplier) +
+        inspiredBonus
+    );
     if (caster.cursedTurns > 0) {
       dmg = Math.max(1, Math.round(dmg * 0.85));
     }
@@ -1065,10 +1374,18 @@ export function executePlayerSkill(
         });
       }
 
+      // Synergy: 咒 × 骸翁 (名冊舊怨) — break enemy shield before damage + extra weaken
+      if (synergyMods.armorBreakShield > 0 && updated.shield > 0) {
+        const broken = Math.min(updated.shield, synergyMods.armorBreakShield);
+        updated.shield -= broken;
+        notes.push(`名冊舊怨破盾 -${broken}`);
+      }
+
       // Weaken / Curse debuff
       if (effects.applyWeaken && effects.applyWeaken > 0) {
-        updated.weakenedTurns = Math.max(updated.weakenedTurns, effects.applyWeaken);
-        notes.push(`墨勢削弱 ${effects.applyWeaken} 回合`);
+        const totalWeaken = effects.applyWeaken + synergyMods.extraWeakenTurns;
+        updated.weakenedTurns = Math.max(updated.weakenedTurns, totalWeaken);
+        notes.push(`墨勢削弱 ${totalWeaken} 回合`);
         vfx.push({
           id: nextUid('vfx'),
           kind: 'curse',
@@ -1076,6 +1393,9 @@ export function executePlayerSkill(
           targetId: updated.instanceId,
           timestamp: now,
         });
+      } else if (synergyMods.extraWeakenTurns > 0) {
+        updated.weakenedTurns = Math.max(updated.weakenedTurns, synergyMods.extraWeakenTurns + 1);
+        notes.push(`名冊舊怨削弱 ${updated.weakenedTurns} 回合`);
       }
 
       // Direct damage
@@ -1114,6 +1434,25 @@ export function executePlayerSkill(
           targetSide: 'enemy',
           targetId: updated.instanceId,
           value: gained,
+          timestamp: now,
+        });
+      }
+
+      // Synergy: 咒 × 骸翁 (名冊舊怨) — armor-piercing extra ink damage
+      if (synergyMods.extraFlatDamage > 0 && isEnemyActive(updated)) {
+        const pierced = Math.min(updated.ink, synergyMods.extraFlatDamage);
+        updated = {
+          ...updated,
+          ink: Math.max(0, updated.ink - pierced),
+          defeated: updated.ink - pierced <= 0,
+        };
+        notes.push(`舊怨破防 +${pierced} 墨損`);
+        vfx.push({
+          id: nextUid('vfx'),
+          kind: 'curse',
+          targetSide: 'enemy',
+          targetId: updated.instanceId,
+          value: pierced,
           timestamp: now,
         });
       }
@@ -1345,7 +1684,7 @@ export function executePlayerSkill(
     );
   }
 
-  // ---- SIGNATURE SYNERGY: 角 (Horned Faded) Resonates with 鈴's Bell & 燈's Lantern! ----
+  // ---- SIGNATURE SYNERGY: 燈 × 角 (唯耳聽見) & 角 Resonance with Bell/Lantern ----
   if (
     (skill.type === 'bell' || skill.type === 'lantern' || effects.resonanceWithJiao) &&
     casterId !== 'jiao' &&
@@ -1353,24 +1692,105 @@ export function executePlayerSkill(
     nextTravelers.jiao.ink > 0
   ) {
     const jiao = nextTravelers.jiao;
-    const flinchCost = jiao.ink > 2 ? 1 : 0;
-    const resonanceBoost = effects.resonanceWithJiao ? 6 : 4;
-    nextTravelers.jiao = {
-      ...jiao,
-      ink: jiao.ink - flinchCost,
-      inspiredBonus: jiao.inspiredBonus + resonanceBoost,
-    };
+    if (synergyMods.dengJiaoProtectAndBuff) {
+      // 燈 × 角（唯耳聽見）：免扣墨，反而獲 +6 墨護與 +6 振奮！
+      nextTravelers.jiao = {
+        ...jiao,
+        shield: jiao.shield + 6,
+        inspiredBonus: jiao.inspiredBonus + 6,
+      };
+      vfx.push({
+        id: nextUid('vfx'),
+        kind: 'lantern',
+        targetSide: 'ally',
+        targetId: 'jiao',
+        value: 6,
+        timestamp: now,
+      });
+      vfx.push({
+        id: nextUid('vfx'),
+        kind: 'shield',
+        targetSide: 'ally',
+        targetId: 'jiao',
+        value: 6,
+        timestamp: now,
+      });
+      log = appendLog(
+        log,
+        combat.turn,
+        '【共鳴・唯耳聽見】燈火微爆的暖聲照亮全場，角未受光灼，反而獲得 +6 墨護與下擊振奮 +6！',
+        'mercy'
+      );
+    } else {
+      const flinchCost = jiao.ink > 2 ? 1 : 0;
+      const resonanceBoost = effects.resonanceWithJiao ? 6 : 4;
+      nextTravelers.jiao = {
+        ...jiao,
+        ink: jiao.ink - flinchCost,
+        inspiredBonus: jiao.inspiredBonus + resonanceBoost,
+      };
+      vfx.push({
+        id: nextUid('vfx'),
+        kind: skill.type === 'lantern' ? 'lantern' : 'bell',
+        targetSide: 'ally',
+        targetId: 'jiao',
+        timestamp: now,
+      });
+      log = appendLog(
+        log,
+        combat.turn,
+        `${skill.type === 'lantern' ? '燈光' : '鈴聲'}掠過「角」的輪廓，他微顫一瞬${flinchCost > 0 ? '（-1 墨）' : ''}，殘存記憶被喚醒（振奮 +${resonanceBoost}）！`,
+        'mercy'
+      );
+    }
+  }
+
+  // ---- SYNERGY LOGS & VFX: 鈴×影 (救命之鈴) & 圓×守 (井脈同源) ----
+  if (synergyMods.triggersYingBellCharge) {
     vfx.push({
       id: nextUid('vfx'),
-      kind: skill.type === 'lantern' ? 'lantern' : 'bell',
+      kind: 'bell',
       targetSide: 'ally',
-      targetId: 'jiao',
+      targetId: 'ying',
       timestamp: now,
     });
     log = appendLog(
       log,
       combat.turn,
-      `${skill.type === 'lantern' ? '燈光' : '鈴聲'}掠過「角」的輪廓，他微顫一瞬${flinchCost > 0 ? '（-1 墨）' : ''}，殘存記憶被喚醒（振奮 +${resonanceBoost}）！`,
+      '【共鳴・救命之鈴】鈴聲震盪荒原記憶，影下一次攻擊耗墨 -1 且傷害 +30%！',
+      'mercy'
+    );
+  } else if (synergyMods.consumesYingBellCharge) {
+    log = appendLog(
+      log,
+      combat.turn,
+      '【共鳴・救命之鈴】影順著鈴音揮出疾斬（耗墨 -1・傷害 +30%）！',
+      'mercy'
+    );
+  }
+
+  if (synergyMods.yuanShouRecoverInk > 0 && nextTravelers.shou?.ink > 0) {
+    vfx.push({
+      id: nextUid('vfx'),
+      kind: 'heal',
+      targetSide: 'ally',
+      targetId: 'yuan',
+      value: synergyMods.yuanShouRecoverInk,
+      timestamp: now,
+    });
+    vfx.push({
+      id: nextUid('vfx'),
+      kind: 'shield',
+      targetSide: 'ally',
+      targetId: 'yuan',
+      value: synergyMods.yuanShouShield,
+      timestamp: now,
+    });
+    soundCues.push('ink_mend');
+    log = appendLog(
+      log,
+      combat.turn,
+      `【共鳴・井脈同源】守掌心托起圓溢散之墨，為其補回 +${synergyMods.yuanShouRecoverInk} 墨並疊加 +${synergyMods.yuanShouShield} 護盾！`,
       'mercy'
     );
   }
@@ -1387,12 +1807,44 @@ export function executePlayerSkill(
     );
   }
 
+  const nextTriggeredSynergies: SynergyId[] = synergyMods.triggeredSynergyId
+    ? (dedupeStrings([
+        ...(combat.synergyTriggeredThisTurn ?? []),
+        synergyMods.triggeredSynergyId,
+      ]) as SynergyId[])
+    : (combat.synergyTriggeredThisTurn ?? []);
+
+  const nextYingCharged = synergyMods.triggersYingBellCharge
+    ? true
+    : synergyMods.consumesYingBellCharge
+      ? false
+      : Boolean(combat.yingBellSynergyCharged);
+
+  const nextJiaoCharged = synergyMods.dengJiaoProtectAndBuff
+    ? true
+    : synergyMods.consumesJiaoLanternCharge
+      ? false
+      : Boolean(combat.jiaoLanternSynergyCharged);
+
   const updatedCombat: CombatState = {
     ...combat,
     enemies: nextEnemies,
     actedTravelerIds: dedupeStrings([...combat.actedTravelerIds, casterId]) as TravelerId[],
     log,
     recentVfx: vfx,
+    activeSynergies: getActiveSynergyIds(activePartyIds, nextTravelers),
+    bellRungThisTurn:
+      Boolean(combat.bellRungThisTurn) || skill.type === 'bell' || Boolean(effects.staggerBlankBeast),
+    yingBellSynergyCharged: nextYingCharged,
+    lanternLitThisTurn:
+      Boolean(combat.lanternLitThisTurn) ||
+      skill.type === 'lantern' ||
+      Boolean(effects.revealConcealed),
+    jiaoLanternSynergyCharged: nextJiaoCharged,
+    yuanBurstTriggeredThisTurn:
+      Boolean(combat.yuanBurstTriggeredThisTurn) ||
+      (synergyMods.yuanShouRecoverInk > 0 && nextTravelers.shou?.ink > 0),
+    synergyTriggeredThisTurn: nextTriggeredSynergies,
   };
 
   const finalized = advanceOrEndPlayerTurn(updatedCombat, nextTravelers, activePartyIds);
@@ -2034,6 +2486,11 @@ export function executeEnemyTurn(
       enemies: nextEnemies,
       log,
       recentVfx: vfx,
+      activeSynergies: getActiveSynergyIds(activePartyIds, nextTravelers),
+      bellRungThisTurn: false,
+      lanternLitThisTurn: false,
+      yuanBurstTriggeredThisTurn: false,
+      synergyTriggeredThisTurn: [],
     },
     travelers: nextTravelers,
     soundCues,

@@ -11,11 +11,12 @@ import { CAMP_DIALOGUES, TRAVELER_LIST, TRAVELERS } from '../data';
 import {
   calculateCampMendAmount,
   canAffordMarketItem,
+  getAllSynergyStates,
   getEligibleCampDialogues,
   getFadingStage,
   hasRestedAtCurrentCamp,
 } from '../engine';
-import { FadingPortrait, InkSymbol } from '../visuals';
+import { CloakPatchCanvas, FadingPortrait, InkSymbol } from '../visuals';
 import { inkAudio } from '../audio/inkAudio';
 
 type CampTab = 'rest' | 'dialogues' | 'roster' | 'patches' | 'market';
@@ -41,9 +42,12 @@ export const CampView: React.FC<CampViewProps> = ({
   onCloseDialogue,
   onPurchaseItem,
   onLeaveCamp,
+  onOpenLetter,
 }) => {
   const [activeTab, setActiveTab] = useState<CampTab>(mode === 'market' ? 'market' : 'rest');
   const [lineIndex, setLineIndex] = useState(0);
+  const [selectedPatchId, setSelectedPatchId] = useState<string | null>(null);
+  const reducedMotion = Boolean(state.settings?.reducedMotion);
 
   useEffect(() => {
     setActiveTab(mode === 'market' ? 'market' : 'rest');
@@ -85,6 +89,16 @@ export const CampView: React.FC<CampViewProps> = ({
     [state.travelers]
   );
 
+  const allSynergies = useMemo(
+    () => getAllSynergyStates(state.activePartyIds, state.travelers),
+    [state.activePartyIds, state.travelers]
+  );
+
+  const activeSynergyCount = useMemo(
+    () => allSynergies.filter((s) => s.active).length,
+    [allSynergies]
+  );
+
   // Deduplicated Cloak Patches gallery across party + runStats
   const allPatches = useMemo(() => {
     const map = new Map<string, { patch: CloakPatch; ownerName: string }>();
@@ -105,6 +119,16 @@ export const CampView: React.FC<CampViewProps> = ({
     return Array.from(map.values());
   }, [state.travelers, state.runStats.patchesEarnedThisRun]);
 
+  const patchList = useMemo(() => allPatches.map((entry) => entry.patch), [allPatches]);
+
+  useEffect(() => {
+    if (allPatches.length === 0) {
+      setSelectedPatchId(null);
+    } else if (!selectedPatchId || !allPatches.some((x) => x.patch.id === selectedPatchId)) {
+      setSelectedPatchId(allPatches[0].patch.id);
+    }
+  }, [allPatches, selectedPatchId]);
+
   const handleAdvanceDialogue = useCallback(() => {
     if (!activeDialogue) return;
     if (lineIndex < activeDialogue.lines.length - 1) {
@@ -117,7 +141,7 @@ export const CampView: React.FC<CampViewProps> = ({
 
   // Keyboard shortcuts
   useEffect(() => {
-    if (state.showCodex) return;
+    if (state.showCodex || state.letterModalOpen) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
       if (activeDialogue) {
@@ -137,7 +161,14 @@ export const CampView: React.FC<CampViewProps> = ({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [state.showCodex, activeDialogue, handleAdvanceDialogue, onCloseDialogue, onLeaveCamp]);
+  }, [
+    state.showCodex,
+    state.letterModalOpen,
+    activeDialogue,
+    handleAdvanceDialogue,
+    onCloseDialogue,
+    onLeaveCamp,
+  ]);
 
   const switchTab = (next: CampTab) => {
     inkAudio.play('page_turn');
@@ -176,7 +207,8 @@ export const CampView: React.FC<CampViewProps> = ({
             </h2>
             <div style={{ fontSize: '0.76rem', color: 'var(--ink-pale)' }}>
               公用墨壺 {state.inkReserve} / {state.maxInkReserve} · 出戰小隊{' '}
-              {state.activePartyIds.length} / 3 人 · 斗篷補丁 {allPatches.length} 塊
+              {state.activePartyIds.length} / 3 人 · 羈絆共鳴 {activeSynergyCount} · 斗篷補丁{' '}
+              {allPatches.length} 塊
             </div>
           </div>
 
@@ -224,14 +256,30 @@ export const CampView: React.FC<CampViewProps> = ({
           </nav>
         </div>
 
-        <button
-          type="button"
-          className="ink-btn ink-btn--primary ink-btn--sm"
-          onClick={onLeaveCamp}
-        >
-          <span>{mode === 'market' ? '離開市集' : '熄燈續行'}</span>
-          <span className="ink-kbd">Esc</span>
-        </button>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+          {onOpenLetter && (
+            <button
+              type="button"
+              className="ink-btn ink-btn--ghost ink-btn--sm"
+              onClick={() => {
+                inkAudio.play('page_turn');
+                onOpenLetter();
+              }}
+              title="於燈下拆閱無名之信"
+            >
+              <InkSymbol id="envelope" size={14} />
+              <span>信墨 {state.letterInk}%</span>
+            </button>
+          )}
+          <button
+            type="button"
+            className="ink-btn ink-btn--primary ink-btn--sm"
+            onClick={onLeaveCamp}
+          >
+            <span>{mode === 'market' ? '離開市集' : '熄燈續行'}</span>
+            <span className="ink-kbd">Esc</span>
+          </button>
+        </div>
       </header>
 
       {/* BODY */}
@@ -240,7 +288,7 @@ export const CampView: React.FC<CampViewProps> = ({
         {activeDialogue ? (
           <article className="ink-frame--double dialogue-reader-stage anim-fade-in">
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10 }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
                 <span className="seal-stamp seal-stamp--inverted">營地夜話</span>
                 <strong style={{ fontSize: '1.1rem', letterSpacing: '0.1em' }}>
                   {activeDialogue.title}
@@ -280,6 +328,7 @@ export const CampView: React.FC<CampViewProps> = ({
                       maxInk={tState?.maxInk ?? tDef.maxInk}
                       size="md"
                       active={isSpeaking}
+                      reducedMotion={reducedMotion}
                       showStageSeal={false}
                     />
                     <span className="seal-stamp">{tDef.name}</span>
@@ -394,6 +443,7 @@ export const CampView: React.FC<CampViewProps> = ({
                             ink={t.ink}
                             maxInk={t.maxInk}
                             size="xs"
+                            reducedMotion={reducedMotion}
                             showStageSeal
                           />
                           <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
@@ -518,6 +568,7 @@ export const CampView: React.FC<CampViewProps> = ({
                                 ink={state.travelers[pid]?.ink ?? 30}
                                 maxInk={state.travelers[pid]?.maxInk ?? 30}
                                 size="xs"
+                                reducedMotion={reducedMotion}
                                 showStageSeal={false}
                               />
                             ))}
@@ -552,6 +603,7 @@ export const CampView: React.FC<CampViewProps> = ({
                     ink={TRAVELERS.tuo.maxInk}
                     maxInk={TRAVELERS.tuo.maxInk}
                     size="sm"
+                    reducedMotion={reducedMotion}
                     showStageSeal={false}
                   />
                   <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
@@ -580,7 +632,7 @@ export const CampView: React.FC<CampViewProps> = ({
                   </div>
                 </div>
 
-                <div className="market-grid">
+                <div className="market-grid" data-count={state.marketItems.length}>
                   {state.marketItems.map((item) => {
                     const aff = canAffordMarketItem(state, item);
                     const sold = Boolean(item.purchased);
@@ -636,7 +688,7 @@ export const CampView: React.FC<CampViewProps> = ({
               </>
             )}
 
-            {/* TAB: SQUAD ROSTER (SWAP ACTIVE 3-MEMBER PARTY) */}
+            {/* TAB: SQUAD ROSTER + COMPANION SYNERGY BADGES */}
             {activeTab === 'roster' && (
               <section className="ink-frame camp-section">
                 <h3 className="camp-section-title">
@@ -645,6 +697,76 @@ export const CampView: React.FC<CampViewProps> = ({
                     出戰 {state.activePartyIds.length} / 3
                   </span>
                 </h3>
+
+                {/* Companion Synergy Resonance Preview & Active Badges */}
+                <div className="synergy-panel" aria-label="旅人羈絆共鳴">
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
+                    <span style={{ fontSize: '0.88rem', fontWeight: 700, letterSpacing: '0.1em' }}>
+                      旅人羈絆共鳴（同時編入出戰即自動啟用）
+                    </span>
+                    <span className={`seal-stamp ${activeSynergyCount > 0 ? 'seal-stamp--inverted' : 'seal-stamp--pale'}`}>
+                      已啟用 {activeSynergyCount} / {allSynergies.length}
+                    </span>
+                  </div>
+
+                  <div className="synergy-grid">
+                    {allSynergies.map((syn) => {
+                      const [a, b] = syn.definition.pair;
+                      const bothRecruited =
+                        Boolean(state.travelers[a]?.recruited) &&
+                        Boolean(state.travelers[b]?.recruited);
+                      const missingNames = syn.definition.pair
+                        .filter((pid) => !state.travelers[pid]?.recruited)
+                        .map((pid) => TRAVELERS[pid]?.name ?? pid);
+
+                      return (
+                        <div
+                          key={syn.id}
+                          className={`synergy-card ${
+                            syn.active
+                              ? 'synergy-card--active'
+                              : bothRecruited
+                                ? 'synergy-card--ready'
+                                : ''
+                          }`}
+                        >
+                          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+                            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontWeight: 700, fontSize: '0.84rem' }}>
+                              <InkSymbol id={syn.definition.icon} size={14} />
+                              <span>
+                                {syn.definition.subtitle} · {syn.definition.name}
+                              </span>
+                            </span>
+                            <span
+                              className={`seal-stamp ${
+                                syn.active
+                                  ? 'seal-stamp--inverted'
+                                  : bothRecruited
+                                    ? ''
+                                    : 'seal-stamp--pale'
+                              }`}
+                              style={{ fontSize: '0.66rem', padding: '1px 5px' }}
+                            >
+                              {syn.active
+                                ? '共鳴生效'
+                                : bothRecruited
+                                  ? '可編隊啟用'
+                                  : `需招募 ${missingNames.join('、')}`}
+                            </span>
+                          </div>
+                          <div style={{ fontSize: '0.75rem', lineHeight: 1.5 }}>
+                            {syn.definition.shortEffect}
+                          </div>
+                          {syn.active && (
+                            <div style={{ fontSize: '0.72rem', fontStyle: 'italic', color: 'var(--ink-pale)' }}>
+                              {syn.definition.loreLine}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
 
                 <div className="camp-roster-grid">
                   {recruitedTravelers.map((def) => {
@@ -663,6 +785,7 @@ export const CampView: React.FC<CampViewProps> = ({
                           maxInk={t.maxInk}
                           size="sm"
                           active={inParty}
+                          reducedMotion={reducedMotion}
                           showStageSeal
                         />
                         <div style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 5 }}>
@@ -693,7 +816,7 @@ export const CampView: React.FC<CampViewProps> = ({
               </section>
             )}
 
-            {/* TAB: STITCHED CLOAK PATCHES GALLERY */}
+            {/* TAB: INTERACTIVE STITCHED CLOAK PATCHES CANVAS & GALLERY */}
             {activeTab === 'patches' && (
               <section className="ink-frame camp-section">
                 <h3 className="camp-section-title">
@@ -701,35 +824,67 @@ export const CampView: React.FC<CampViewProps> = ({
                   <span className="seal-stamp">共 {allPatches.length} 塊</span>
                 </h3>
 
-                {allPatches.length > 0 ? (
-                  <div className="patch-grid">
-                    {allPatches.map(({ patch, ownerName }) => (
-                      <div key={patch.id} className="patch-card">
-                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
-                          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontWeight: 700, fontSize: '0.88rem' }}>
-                            <InkSymbol id={patch.motif} size={16} />
-                            <span>{patch.name}</span>
-                          </span>
-                          <span style={{ fontSize: '0.68rem', color: 'var(--ink-pale)' }}>
-                            {ownerName}
-                          </span>
-                        </div>
-                        <p style={{ margin: 0, fontSize: '0.76rem', color: 'var(--ink-mid)', lineHeight: 1.55 }}>
-                          {patch.description}
-                        </p>
-                        <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.7rem', color: 'var(--ink-pale)', marginTop: 2 }}>
-                          <span>{patch.earnedFrom}</span>
-                          {patch.bonusText && <strong>{patch.bonusText}</strong>}
-                        </div>
-                      </div>
-                    ))}
+                <div className="cloak-showcase-layout">
+                  <div className="cloak-canvas-frame">
+                    <CloakPatchCanvas
+                      patches={patchList}
+                      selectedPatchId={selectedPatchId}
+                      onSelectPatch={(patch) => {
+                        inkAudio.play('brush');
+                        setSelectedPatchId(patch.id);
+                      }}
+                    />
+                    <div style={{ fontSize: '0.75rem', color: 'var(--ink-pale)', textAlign: 'center', lineHeight: 1.55 }}>
+                      {allPatches.length > 0
+                        ? '點選或懸停斗篷上的手縫補丁，重溫該段歸還與同行記憶。'
+                        : '鈴的舊斗篷尚且素淨，靜候第一段旅途記憶落針成紋。'}
+                    </div>
                   </div>
-                ) : (
-                  <div style={{ padding: 24, textAlign: 'center', color: 'var(--ink-pale)', fontSize: '0.86rem', lineHeight: 1.75 }}>
-                    斗篷尚且素淨。<br />
-                    完成營地夜話、以墨度化空白獸，或在市集與旅途事件中作出抉擇，皆能縫上屬於你們的補丁。
-                  </div>
-                )}
+
+                  {allPatches.length > 0 ? (
+                    <div className="patch-grid">
+                      {allPatches.map(({ patch, ownerName }) => {
+                        const isSelected = patch.id === selectedPatchId;
+                        return (
+                          <button
+                            key={patch.id}
+                            type="button"
+                            className={`patch-card patch-card--interactive ${
+                              isSelected ? 'patch-card--selected' : ''
+                            }`}
+                            onClick={() => {
+                              inkAudio.play('brush');
+                              setSelectedPatchId(patch.id);
+                            }}
+                            onMouseEnter={() => setSelectedPatchId(patch.id)}
+                          >
+                            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+                              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontWeight: 700, fontSize: '0.88rem' }}>
+                                <InkSymbol id={patch.motif} size={16} />
+                                <span>{patch.name}</span>
+                              </span>
+                              <span style={{ fontSize: '0.68rem', color: 'var(--ink-pale)' }}>
+                                {ownerName}
+                              </span>
+                            </div>
+                            <p style={{ margin: 0, fontSize: '0.76rem', color: 'var(--ink-mid)', lineHeight: 1.55 }}>
+                              {patch.description}
+                            </p>
+                            <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.7rem', color: 'var(--ink-pale)', marginTop: 2, gap: 6, flexWrap: 'wrap' }}>
+                              <span>{patch.earnedFrom}</span>
+                              {patch.bonusText && <strong>{patch.bonusText}</strong>}
+                            </div>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  ) : (
+                    <div className="ink-frame--soft" style={{ padding: 24, textAlign: 'center', color: 'var(--ink-pale)', fontSize: '0.86rem', lineHeight: 1.8 }}>
+                      斗篷尚且素淨。<br />
+                      完成營地夜話、以墨度化空白獸，或在市集與旅途事件中作出抉擇，皆會於斗篷上縫下屬於你們的手繪記憶補丁。
+                    </div>
+                  )}
+                </div>
               </section>
             )}
           </>

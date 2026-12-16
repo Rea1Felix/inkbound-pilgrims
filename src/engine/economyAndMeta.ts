@@ -6,18 +6,23 @@
 import {
   CampDialogue,
   CloakPatch,
+  DEFAULT_USER_SETTINGS,
   EndingId,
   FadedEchoRecord,
   GameState,
   MarketItem,
   MetaProgress,
   RunStats,
+  SaveExportPayload,
   SoundCue,
   StoryAct,
+  TextSpeed,
   TravelerId,
   TravelerState,
+  UserSettings,
 } from '../types/game';
 import { revealAllNodesForAct } from './mapGenerator';
+import { getActiveSynergies } from './synergies';
 
 const TRAVELER_META_INFO: Record<TravelerId, { name: string; lastWords: string }> = {
   ling: { name: '鈴', lastWords: '「這封信……記得幫我送去井邊……」' },
@@ -866,5 +871,232 @@ export function finalizeCycleMeta(
     totalPatches: meta.totalPatches + runStats.patchesEarnedThisRun.length,
     totalRunsCompleted: meta.totalRunsCompleted + 1,
     codexEntries,
+  };
+}
+
+// ============================================================================
+// Save Export / Import Validation & UserSettings Sanitization
+// ============================================================================
+
+export const SAVE_EXPORT_VERSION = '1.0.0';
+
+const VALID_TRAVELER_IDS = new Set<TravelerId>([
+  'ling',
+  'yu',
+  'yuan',
+  'haiweng',
+  'tuo',
+  'ying',
+  'shou',
+  'deng',
+  'zhou',
+  'jiao',
+  'zhong',
+]);
+
+const VALID_ENDING_IDS = new Set<EndingId>(['delivery', 'cult', 'companionship', 'faded']);
+const VALID_TEXT_SPEEDS = new Set<TextSpeed>(['normal', 'fast', 'instant']);
+
+export function sanitizeUserSettings(input?: Partial<UserSettings> | null): UserSettings {
+  if (!input || typeof input !== 'object') {
+    return { ...DEFAULT_USER_SETTINGS };
+  }
+  const bgmVolume =
+    typeof input.bgmVolume === 'number' && Number.isFinite(input.bgmVolume)
+      ? clamp(input.bgmVolume, 0, 1)
+      : DEFAULT_USER_SETTINGS.bgmVolume;
+  const sfxVolume =
+    typeof input.sfxVolume === 'number' && Number.isFinite(input.sfxVolume)
+      ? clamp(input.sfxVolume, 0, 1)
+      : DEFAULT_USER_SETTINGS.sfxVolume;
+  const textSpeed: TextSpeed =
+    typeof input.textSpeed === 'string' && VALID_TEXT_SPEEDS.has(input.textSpeed as TextSpeed)
+      ? (input.textSpeed as TextSpeed)
+      : DEFAULT_USER_SETTINGS.textSpeed;
+  const reducedMotion =
+    typeof input.reducedMotion === 'boolean'
+      ? input.reducedMotion
+      : DEFAULT_USER_SETTINGS.reducedMotion;
+
+  return {
+    bgmVolume,
+    sfxVolume,
+    textSpeed,
+    reducedMotion,
+  };
+}
+
+export function buildSaveExportPayload(state: GameState): SaveExportPayload {
+  const activeRun: GameState | null =
+    state.hasActiveRun && state.screen !== 'ending'
+      ? {
+          ...state,
+          activeColorEvent: 'none',
+          colorEventBannerText: null,
+          showCodex: false,
+          letterModalOpen: false,
+          combatImpact: null,
+          toastMessage: null,
+        }
+      : null;
+
+  return {
+    version: SAVE_EXPORT_VERSION,
+    exportedAt: new Date().toISOString(),
+    meta: state.meta,
+    activeRun,
+    settings: sanitizeUserSettings(state.settings),
+  };
+}
+
+export type ParsedSaveImport =
+  | { ok: true; payload: SaveExportPayload; message: string }
+  | { ok: false; message: string };
+
+export function parseSaveImportPayload(rawJson: string): ParsedSaveImport {
+  if (typeof rawJson !== 'string' || rawJson.trim().length === 0) {
+    return { ok: false, message: '請貼上或選擇有效的墨卷存檔 JSON 內容。' };
+  }
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(rawJson);
+  } catch {
+    return { ok: false, message: '存檔格式無效：無法解析 JSON（請確認內容完整未截斷）。' };
+  }
+
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    return { ok: false, message: '存檔格式無效：最外層必須為 JSON 物件。' };
+  }
+
+  const obj = parsed as Record<string, unknown>;
+  if (typeof obj.version !== 'string' || obj.version.trim().length === 0) {
+    return { ok: false, message: '存檔格式無效：缺少版本標記（version）。' };
+  }
+
+  const rawMeta = obj.meta as Record<string, unknown> | undefined;
+  if (!rawMeta || typeof rawMeta !== 'object' || Array.isArray(rawMeta)) {
+    return { ok: false, message: '存檔格式無效：缺少輪迴紀錄（meta）。' };
+  }
+
+  const cycleNumber = rawMeta.cycleNumber;
+  if (typeof cycleNumber !== 'number' || !Number.isInteger(cycleNumber) || cycleNumber < 1) {
+    return { ok: false, message: '存檔格式無效：輪迴次數（cycleNumber）不合法。' };
+  }
+
+  const baseMeta = createInitialMetaProgress();
+  const returnedNames = Array.isArray(rawMeta.returnedNames)
+    ? rawMeta.returnedNames.filter((x): x is string => typeof x === 'string' && x.trim().length > 0)
+    : [];
+  const unlockedTravelers = Array.isArray(rawMeta.unlockedTravelers)
+    ? dedupeStrings<TravelerId>([
+        'ling',
+        ...rawMeta.unlockedTravelers.filter(
+          (x): x is TravelerId => typeof x === 'string' && VALID_TRAVELER_IDS.has(x as TravelerId)
+        ),
+      ])
+    : baseMeta.unlockedTravelers;
+  const unlockedEndings = Array.isArray(rawMeta.unlockedEndings)
+    ? dedupeStrings<EndingId>(
+        rawMeta.unlockedEndings.filter(
+          (x): x is EndingId => typeof x === 'string' && VALID_ENDING_IDS.has(x as EndingId)
+        )
+      )
+    : [];
+  const previousFadedEchoes: FadedEchoRecord[] = Array.isArray(rawMeta.previousFadedEchoes)
+    ? rawMeta.previousFadedEchoes
+        .filter((item): item is FadedEchoRecord => {
+          if (!item || typeof item !== 'object') return false;
+          const e = item as Record<string, unknown>;
+          return (
+            typeof e.travelerId === 'string' &&
+            VALID_TRAVELER_IDS.has(e.travelerId as TravelerId) &&
+            typeof e.name === 'string' &&
+            typeof e.cycleLost === 'number' &&
+            (e.actLost === 1 || e.actLost === 2 || e.actLost === 3) &&
+            typeof e.lastWords === 'string'
+          );
+        })
+        .slice(0, 6)
+    : [];
+  const codexEntries = Array.isArray(rawMeta.codexEntries)
+    ? dedupeStrings(rawMeta.codexEntries.filter((x): x is string => typeof x === 'string'))
+    : baseMeta.codexEntries;
+
+  const meta: MetaProgress = {
+    cycleNumber,
+    returnedNames: dedupeStrings(returnedNames),
+    unlockedTravelers,
+    unlockedEndings,
+    previousFadedEchoes,
+    totalPatches:
+      typeof rawMeta.totalPatches === 'number' && rawMeta.totalPatches >= 0
+        ? Math.floor(rawMeta.totalPatches)
+        : 0,
+    totalRunsCompleted:
+      typeof rawMeta.totalRunsCompleted === 'number' && rawMeta.totalRunsCompleted >= 0
+        ? Math.floor(rawMeta.totalRunsCompleted)
+        : 0,
+    codexEntries,
+  };
+
+  const settings = sanitizeUserSettings(obj.settings as Partial<UserSettings> | undefined);
+
+  let activeRun: GameState | null = null;
+  if (obj.activeRun !== null && obj.activeRun !== undefined) {
+    if (typeof obj.activeRun !== 'object' || Array.isArray(obj.activeRun)) {
+      return { ok: false, message: '存檔格式無效：行旅進度（activeRun）損毀。' };
+    }
+    const run = obj.activeRun as Partial<GameState>;
+    const validAct = run.act === 1 || run.act === 2 || run.act === 3;
+    const validParty =
+      Array.isArray(run.activePartyIds) &&
+      run.activePartyIds.length > 0 &&
+      run.activePartyIds.length <= 3 &&
+      run.activePartyIds.every((id) => VALID_TRAVELER_IDS.has(id));
+    const hasAllTravelers =
+      Boolean(run.travelers) &&
+      typeof run.travelers === 'object' &&
+      Array.from(VALID_TRAVELER_IDS).every((id) => Boolean(run.travelers?.[id]));
+    const validNodes = Array.isArray(run.mapNodes) && run.mapNodes.length > 0;
+
+    if (!validAct || !validParty || !hasAllTravelers || !validNodes) {
+      return {
+        ok: false,
+        message: '存檔格式無效：行旅進度缺少必要節點或旅人資料。',
+      };
+    }
+
+    const travelers = run.travelers as Record<TravelerId, TravelerState>;
+    const activePartyIds = run.activePartyIds as TravelerId[];
+
+    activeRun = {
+      ...(run as GameState),
+      hasActiveRun: true,
+      meta,
+      settings,
+      journeyLog: Array.isArray(run.journeyLog) ? run.journeyLog : [],
+      activeSynergies: getActiveSynergies(activePartyIds, travelers, run.combat ?? null),
+      letterModalOpen: false,
+      combatImpact: null,
+      activeColorEvent: 'none',
+      colorEventBannerText: null,
+      showCodex: false,
+      toastMessage: null,
+    };
+  }
+
+  return {
+    ok: true,
+    payload: {
+      version: obj.version,
+      exportedAt: typeof obj.exportedAt === 'string' ? obj.exportedAt : new Date().toISOString(),
+      meta,
+      activeRun,
+      settings,
+    },
+    message: activeRun
+      ? `已載入第 ${meta.cycleNumber} 輪墨卷存檔（第 ${activeRun.act} 幕・已歸還 ${meta.returnedNames.length} 個名字）。`
+      : `已載入第 ${meta.cycleNumber} 輪輪迴紀錄（已歸還 ${meta.returnedNames.length} 個名字、解鎖 ${meta.unlockedEndings.length} 個結局）。`,
   };
 }

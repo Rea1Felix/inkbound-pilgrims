@@ -1,27 +1,58 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  CloakPatch,
   CodexModalProps,
   CodexTab,
   EndingId,
   FACTION_META,
   FADING_STAGE_META,
   FadingStage,
+  JourneyLogCategory,
+  TextSpeed,
   TravelerId,
 } from '../types/game';
-import { CODEX_LORE_ENTRIES, ENDINGS, TRAVELER_LIST, TRAVELERS } from '../data';
-import { FadingPortrait, InkSymbol } from '../visuals';
+import { CODEX_LORE_ENTRIES, ENDINGS, STORY_ACTS, TRAVELER_LIST, TRAVELERS } from '../data';
+import { CloakPatchCanvas, FadingPortrait, InkSymbol } from '../visuals';
 import { inkAudio } from '../audio/inkAudio';
 
 const ENDING_ORDER: EndingId[] = ['delivery', 'cult', 'companionship', 'faded'];
 const FADING_STAGES: FadingStage[] = ['vivid', 'pale', 'missing', 'outline', 'white'];
 
+const CHRONICLE_CATEGORY_LABELS: Record<JourneyLogCategory | 'all', string> = {
+  all: '全部',
+  return: '歸還',
+  recruit: '同行',
+  event: '見聞',
+  combat: '墨戰',
+  camp: '營地',
+  travel: '行路',
+  ending: '終局',
+};
+
+const TEXT_SPEED_OPTIONS: Array<{ value: TextSpeed; label: string; desc: string }> = [
+  { value: 'normal', label: '緩', desc: '慢墨逐字' },
+  { value: 'fast', label: '疾', desc: '快筆疾書' },
+  { value: 'instant', label: '瞬', desc: '即刻成卷' },
+];
+
 export const CodexModal: React.FC<CodexModalProps> = ({
   state,
   initialTab,
   onClose,
+  onUpdateSettings,
+  onExportSave,
+  onImportSave,
 }) => {
   const [tab, setTab] = useState<CodexTab>(initialTab);
   const [selectedTravelerId, setSelectedTravelerId] = useState<TravelerId>('ling');
+  const [selectedPatchId, setSelectedPatchId] = useState<string | null>(null);
+  const [chronicleFilter, setChronicleFilter] = useState<JourneyLogCategory | 'all'>('all');
+  const [saveJsonText, setSaveJsonText] = useState<string>('');
+  const [saveFeedback, setSaveFeedback] = useState<{ ok: boolean; text: string } | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const settings = state.settings;
+  const reducedMotion = Boolean(settings?.reducedMotion);
 
   useEffect(() => {
     setTab(initialTab);
@@ -52,6 +83,111 @@ export const CodexModal: React.FC<CodexModalProps> = ({
     state.travelers[id]?.recruited ||
     state.meta.unlockedTravelers.includes(id);
 
+  // Deduplicated patches for CloakPatchCanvas inside Codex
+  const allPatches = useMemo(() => {
+    const map = new Map<string, CloakPatch>();
+    for (const def of TRAVELER_LIST) {
+      const t = state.travelers[def.id];
+      if (!t) continue;
+      for (const p of t.cloakPatches) {
+        if (!map.has(p.id)) map.set(p.id, p);
+      }
+    }
+    for (const p of state.runStats.patchesEarnedThisRun) {
+      if (!map.has(p.id)) map.set(p.id, p);
+    }
+    return Array.from(map.values());
+  }, [state.travelers, state.runStats.patchesEarnedThisRun]);
+
+  useEffect(() => {
+    if (allPatches.length === 0) {
+      setSelectedPatchId(null);
+    } else if (!selectedPatchId || !allPatches.some((p) => p.id === selectedPatchId)) {
+      setSelectedPatchId(allPatches[0].id);
+    }
+  }, [allPatches, selectedPatchId]);
+
+  const filteredChronicle = useMemo(() => {
+    const entries = state.journeyLog ?? [];
+    const list =
+      chronicleFilter === 'all'
+        ? entries
+        : entries.filter((item) => item.category === chronicleFilter);
+    return [...list].reverse();
+  }, [state.journeyLog, chronicleFilter]);
+
+  const handleExportSave = () => {
+    inkAudio.unlock();
+    inkAudio.play('brush');
+    const json = onExportSave
+      ? onExportSave()
+      : JSON.stringify(
+          {
+            version: '1.0.0',
+            exportedAt: new Date().toISOString(),
+            meta: state.meta,
+            activeRun: state.hasActiveRun ? state : null,
+            settings: state.settings,
+          },
+          null,
+          2
+        );
+    setSaveJsonText(json);
+
+    // Trigger instant JSON file download
+    try {
+      const blob = new Blob([json], { type: 'application/json;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `inkbound-pilgrims-save-cycle${state.meta.cycleNumber}.json`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      window.setTimeout(() => URL.revokeObjectURL(url), 2000);
+    } catch {
+      // Clipboard & textarea still hold the exported JSON cleanly
+    }
+
+    if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+      navigator.clipboard.writeText(json).catch(() => {});
+    }
+
+    setSaveFeedback({
+      ok: true,
+      text: `已匯出墨卷存檔 JSON（第 ${state.meta.cycleNumber} 輪・已歸還 ${state.meta.returnedNames.length} 名・已解鎖 ${state.meta.unlockedEndings.length}/4 終局），並已自動下載檔案。`,
+    });
+  };
+
+  const handleImportSaveText = (raw: string) => {
+    inkAudio.unlock();
+    const trimmed = raw.trim();
+    if (!trimmed) {
+      setSaveFeedback({ ok: false, text: '請先貼上或選取墨卷存檔 JSON 內容。' });
+      return;
+    }
+    if (!onImportSave) {
+      setSaveFeedback({ ok: false, text: '目前檢視模式未啟用存檔匯入接口。' });
+      return;
+    }
+    const result = onImportSave(trimmed);
+    inkAudio.play(result.ok ? 'bell' : 'brush');
+    setSaveFeedback({ ok: result.ok, text: result.message });
+  };
+
+  const handleImportFile = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      const content = typeof reader.result === 'string' ? reader.result : '';
+      setSaveJsonText(content);
+      handleImportSaveText(content);
+    };
+    reader.readAsText(file);
+    e.target.value = '';
+  };
+
   return (
     <div
       className="codex-backdrop anim-fade-in"
@@ -66,8 +202,8 @@ export const CodexModal: React.FC<CodexModalProps> = ({
       >
         {/* Header & Tabs */}
         <header className="codex-header">
-          <div style={{ display: 'flex', alignItems: 'center', gap: 14, flexWrap: 'wrap' }}>
-            <h2 style={{ margin: 0, fontSize: '1.15rem', letterSpacing: '0.14em' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
+            <h2 style={{ margin: 0, fontSize: '1.12rem', letterSpacing: '0.14em' }}>
               墨途圖鑑
             </h2>
             <nav className="camp-tabs" aria-label="圖鑑分頁">
@@ -94,10 +230,24 @@ export const CodexModal: React.FC<CodexModalProps> = ({
               </button>
               <button
                 type="button"
+                className={`camp-tab ${tab === 'chronicle' ? 'camp-tab--active' : ''}`}
+                onClick={() => switchTab('chronicle')}
+              >
+                行旅手記 ({state.journeyLog?.length ?? 0})
+              </button>
+              <button
+                type="button"
                 className={`camp-tab ${tab === 'rules' ? 'camp-tab--active' : ''}`}
                 onClick={() => switchTab('rules')}
               >
                 墨途守則
+              </button>
+              <button
+                type="button"
+                className={`camp-tab ${tab === 'settings' ? 'camp-tab--active' : ''}`}
+                onClick={() => switchTab('settings')}
+              >
+                墨卷設定
               </button>
             </nav>
           </div>
@@ -140,6 +290,8 @@ export const CodexModal: React.FC<CodexModalProps> = ({
                         ink={known ? def.maxInk : Math.round(def.maxInk * 0.35)}
                         maxInk={def.maxInk}
                         size="sm"
+                        unmet={!known}
+                        reducedMotion={reducedMotion}
                         showStageSeal={false}
                       />
                       <span style={{ fontSize: '0.84rem', fontWeight: 700 }}>{def.name}</span>
@@ -165,6 +317,8 @@ export const CodexModal: React.FC<CodexModalProps> = ({
                       }
                       maxInk={selectedDef.maxInk}
                       size="lg"
+                      unmet={!isTravelerKnown(selectedDef.id)}
+                      reducedMotion={reducedMotion}
                       showStageSeal={Boolean(selectedState?.recruited)}
                     />
                     <div style={{ flex: 1, minWidth: 200, display: 'flex', flexDirection: 'column', gap: 6 }}>
@@ -265,7 +419,7 @@ export const CodexModal: React.FC<CodexModalProps> = ({
             </div>
           )}
 
-          {/* TAB 2: RETURNED NAMES MEMORIAL & FADED ECHOES */}
+          {/* TAB 2: RETURNED NAMES MEMORIAL, INTERACTIVE CLOAK PATCH CANVAS & FADED ECHOES */}
           {tab === 'names' && (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 22 }}>
               <div>
@@ -297,6 +451,66 @@ export const CodexModal: React.FC<CodexModalProps> = ({
 
               <hr className="ink-divider" />
 
+              {/* Interactive Stitched Cloak Patch Canvas */}
+              <div>
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8, marginBottom: 10 }}>
+                  <h3 style={{ margin: 0, fontSize: '1.05rem', letterSpacing: '0.12em' }}>
+                    本輪斗篷記憶補丁（共 {allPatches.length} 塊）
+                  </h3>
+                  <span style={{ fontSize: '0.78rem', color: 'var(--ink-pale)' }}>
+                    點選斗篷上的補丁以細讀記憶
+                  </span>
+                </div>
+                <div className="cloak-showcase-layout">
+                  <div className="cloak-canvas-frame">
+                    <CloakPatchCanvas
+                      patches={allPatches}
+                      selectedPatchId={selectedPatchId}
+                      onSelectPatch={(patch) => {
+                        inkAudio.play('brush');
+                        setSelectedPatchId(patch.id);
+                      }}
+                      compact
+                    />
+                  </div>
+                  {allPatches.length > 0 ? (
+                    <div className="patch-grid">
+                      {allPatches.map((patch) => (
+                        <button
+                          key={patch.id}
+                          type="button"
+                          className={`patch-card patch-card--interactive ${
+                            patch.id === selectedPatchId ? 'patch-card--selected' : ''
+                          }`}
+                          onClick={() => {
+                            inkAudio.play('brush');
+                            setSelectedPatchId(patch.id);
+                          }}
+                          onMouseEnter={() => setSelectedPatchId(patch.id)}
+                        >
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontWeight: 700, fontSize: '0.86rem' }}>
+                            <InkSymbol id={patch.motif} size={15} />
+                            <span>{patch.name}</span>
+                          </div>
+                          <p style={{ margin: 0, fontSize: '0.75rem', color: 'var(--ink-mid)', lineHeight: 1.5 }}>
+                            {patch.description}
+                          </p>
+                          <div style={{ fontSize: '0.7rem', color: 'var(--ink-pale)' }}>
+                            {patch.earnedFrom}
+                          </div>
+                        </button>
+                      ))}
+                    </div>
+                  ) : (
+                    <div className="ink-frame--soft" style={{ padding: 20, fontSize: '0.84rem', color: 'var(--ink-pale)', lineHeight: 1.75 }}>
+                      目前斗篷尚無補丁。於旅途事件、市集或營地夜話收穫的每一塊補丁，皆會一針一線縫在這件舊斗篷上。
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              <hr className="ink-divider" />
+
               <div>
                 <h3 style={{ margin: '0 0 6px', fontSize: '1.05rem', letterSpacing: '0.12em' }}>
                   歷輪失落殘影（空白獸之源）
@@ -310,6 +524,7 @@ export const CodexModal: React.FC<CodexModalProps> = ({
                           ink={0}
                           maxInk={30}
                           size="xs"
+                          reducedMotion={reducedMotion}
                           showStageSeal={false}
                         />
                         <div style={{ fontSize: '0.8rem' }}>
@@ -394,7 +609,94 @@ export const CodexModal: React.FC<CodexModalProps> = ({
             </div>
           )}
 
-          {/* TAB 4: IN-WORLD RULES & LORE */}
+          {/* TAB 4: JOURNEY CHRONICLE (行旅手記) */}
+          {tab === 'chronicle' && (
+            <div>
+              <div className="chronicle-toolbar">
+                <div>
+                  <h3 style={{ margin: 0, fontSize: '1.02rem', letterSpacing: '0.12em' }}>
+                    行旅手記（第 {state.meta.cycleNumber} 輪墨途紀事）
+                  </h3>
+                  <div style={{ fontSize: '0.78rem', color: 'var(--ink-pale)', marginTop: 2 }}>
+                    依時序紀錄本輪每一步抉擇、歸還的名字、同行夥伴與白境遭遇（最新置頂）
+                  </div>
+                </div>
+
+                <div className="chronicle-filter-row" role="group" aria-label="篩選手記類別">
+                  {(['all', 'return', 'recruit', 'event', 'combat', 'camp', 'travel'] as const).map(
+                    (cat) => (
+                      <button
+                        key={cat}
+                        type="button"
+                        className={`camp-tab ${chronicleFilter === cat ? 'camp-tab--active' : ''}`}
+                        style={{ padding: '4px 10px', fontSize: '0.76rem' }}
+                        onClick={() => {
+                          inkAudio.play('brush');
+                          setChronicleFilter(cat);
+                        }}
+                      >
+                        {CHRONICLE_CATEGORY_LABELS[cat]}
+                      </button>
+                    )
+                  )}
+                </div>
+              </div>
+
+              {filteredChronicle.length > 0 ? (
+                <div className="chronicle-timeline">
+                  {filteredChronicle.map((entry) => {
+                    const actNumeral = STORY_ACTS[entry.act]?.numeral ?? String(entry.act);
+                    return (
+                      <article
+                        key={entry.id}
+                        className={`chronicle-entry ${
+                          entry.sacredGold
+                            ? 'chronicle-entry--gold'
+                            : entry.sacredGreen
+                              ? 'chronicle-entry--green'
+                              : ''
+                        }`}
+                      >
+                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 7, flexWrap: 'wrap' }}>
+                            <span
+                              className={`seal-stamp ${
+                                entry.sacredGold
+                                  ? 'seal-stamp--gold'
+                                  : entry.sacredGreen
+                                    ? 'seal-stamp--green'
+                                    : ''
+                              }`}
+                              style={{ fontSize: '0.68rem', padding: '1px 6px' }}
+                            >
+                              {CHRONICLE_CATEGORY_LABELS[entry.category] ?? '記行'}
+                            </span>
+                            <strong style={{ fontSize: '0.92rem', color: 'var(--ink-deep)' }}>
+                              {entry.title}
+                            </strong>
+                          </div>
+                          <span style={{ fontFamily: 'var(--font-sans)', fontSize: '0.72rem', color: 'var(--ink-pale)' }}>
+                            第{actNumeral}幕 · 第 {entry.day} 日
+                          </span>
+                        </div>
+                        <div style={{ fontSize: '0.82rem', lineHeight: 1.65, color: 'var(--ink-mid)' }}>
+                          {entry.detail}
+                        </div>
+                      </article>
+                    );
+                  })}
+                </div>
+              ) : (
+                <div className="ink-frame--soft" style={{ padding: 26, textAlign: 'center', color: 'var(--ink-pale)', fontSize: '0.86rem', lineHeight: 1.8 }}>
+                  {state.journeyLog && state.journeyLog.length > 0
+                    ? '此類別尚無手記紀錄，請切換至「全部」瀏覽完整行旅軌跡。'
+                    : '手記尚白。踏出起點驛站後，每處踏足之地、歸還之名與夜話抉擇，皆將自動落筆於此卷。'}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* TAB 5: IN-WORLD RULES & LORE */}
           {tab === 'rules' && (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
               <div className="ink-frame--soft" style={{ padding: '14px 18px' }}>
@@ -437,8 +739,10 @@ export const CodexModal: React.FC<CodexModalProps> = ({
                   <strong>操作捷徑</strong>
                   <span style={{ fontSize: '0.82rem', lineHeight: 1.7, color: 'var(--ink-mid)' }}>
                     數字鍵 <span className="ink-kbd">1</span>–<span className="ink-kbd">4</span> 選技或抉擇 ·{' '}
-                    <span className="ink-kbd">Enter</span> / <span className="ink-kbd">Space</span> 推進對話 ·{' '}
-                    <span className="ink-kbd">Esc</span> 關閉視窗或取消選取。
+                    <span className="ink-kbd">N</span> 拆閱無名之信 ·{' '}
+                    <span className="ink-kbd">L</span> 燃燈照顯 ·{' '}
+                    <span className="ink-kbd">Enter</span> 推進對話 ·{' '}
+                    <span className="ink-kbd">Esc</span> 闔卷返回。
                   </span>
                 </div>
 
@@ -451,6 +755,219 @@ export const CodexModal: React.FC<CodexModalProps> = ({
                   </div>
                 ))}
               </div>
+            </div>
+          )}
+
+          {/* TAB 6: INK SETTINGS & SAVE EXPORT/IMPORT (墨卷設定) */}
+          {tab === 'settings' && (
+            <div className="settings-grid">
+              {/* Audio, Text Speed & Accessibility */}
+              <section className="settings-card" aria-label="聲律與書卷顯示設定">
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                  <h3 style={{ margin: 0, fontSize: '1rem', letterSpacing: '0.12em' }}>
+                    聲律與書卷偏好
+                  </h3>
+                  <span className="seal-stamp">自動儲存</span>
+                </div>
+
+                {/* BGM Volume */}
+                <div className="settings-row">
+                  <div className="settings-row-head">
+                    <label htmlFor="ink-bgm-volume">背景五聲古琴／荒原氛圍（BGM）</label>
+                    <span style={{ fontFamily: 'var(--font-sans)' }}>
+                      {Math.round((settings?.bgmVolume ?? 0.65) * 100)}%
+                    </span>
+                  </div>
+                  <input
+                    id="ink-bgm-volume"
+                    type="range"
+                    className="ink-range"
+                    min={0}
+                    max={100}
+                    step={5}
+                    value={Math.round((settings?.bgmVolume ?? 0.65) * 100)}
+                    onChange={(e) => {
+                      const val = Number(e.target.value) / 100;
+                      inkAudio.unlock();
+                      inkAudio.setBgmVolume?.(val);
+                      onUpdateSettings?.({ bgmVolume: val });
+                    }}
+                  />
+                </div>
+
+                {/* SFX Volume */}
+                <div className="settings-row">
+                  <div className="settings-row-head">
+                    <label htmlFor="ink-sfx-volume">銅鈴、燈火與筆墨音效（SFX）</label>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                      <span style={{ fontFamily: 'var(--font-sans)' }}>
+                        {Math.round((settings?.sfxVolume ?? 0.85) * 100)}%
+                      </span>
+                      <button
+                        type="button"
+                        className="ink-btn ink-btn--ghost ink-btn--sm"
+                        style={{ padding: '2px 8px', fontSize: '0.74rem' }}
+                        onClick={() => {
+                          inkAudio.unlock();
+                          inkAudio.play('bell');
+                        }}
+                      >
+                        <span>試鈴</span>
+                      </button>
+                    </div>
+                  </div>
+                  <input
+                    id="ink-sfx-volume"
+                    type="range"
+                    className="ink-range"
+                    min={0}
+                    max={100}
+                    step={5}
+                    value={Math.round((settings?.sfxVolume ?? 0.85) * 100)}
+                    onChange={(e) => {
+                      const val = Number(e.target.value) / 100;
+                      inkAudio.unlock();
+                      inkAudio.setSfxVolume?.(val);
+                      onUpdateSettings?.({ sfxVolume: val });
+                    }}
+                  />
+                </div>
+
+                {/* Typewriter Text Speed */}
+                <div className="settings-row">
+                  <div className="settings-row-head">
+                    <span>文字顯現流速</span>
+                    <span style={{ fontSize: '0.75rem', fontWeight: 400, color: 'var(--ink-pale)' }}>
+                      影響序章、幕間題記、事件書頁與結局
+                    </span>
+                  </div>
+                  <div className="ink-segment-group" role="radiogroup" aria-label="文字顯現流速">
+                    {TEXT_SPEED_OPTIONS.map((opt) => {
+                      const isActive = (settings?.textSpeed ?? 'normal') === opt.value;
+                      return (
+                        <button
+                          key={opt.value}
+                          type="button"
+                          role="radio"
+                          aria-checked={isActive}
+                          className={`ink-segment-btn ${isActive ? 'ink-segment-btn--active' : ''}`}
+                          onClick={() => {
+                            inkAudio.play('brush');
+                            onUpdateSettings?.({ textSpeed: opt.value });
+                          }}
+                        >
+                          <div>{opt.label}</div>
+                          <div style={{ fontSize: '0.68rem', opacity: 0.78 }}>{opt.desc}</div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* Reduced Motion */}
+                <div className="settings-row">
+                  <div className="settings-row-head">
+                    <span>減少動態效果（護眼靜墨模式）</span>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={reducedMotion}
+                      className={`ink-btn ink-btn--sm ${reducedMotion ? 'ink-btn--primary' : ''}`}
+                      onClick={() => {
+                        const next = !reducedMotion;
+                        inkAudio.play('brush');
+                        document.documentElement.dataset.reducedMotion = String(next);
+                        onUpdateSettings?.({ reducedMotion: next });
+                      }}
+                    >
+                      <span>{reducedMotion ? '已啟用' : '已關閉'}</span>
+                    </button>
+                  </div>
+                  <div style={{ fontSize: '0.76rem', color: 'var(--ink-pale)', lineHeight: 1.55 }}>
+                    啟用後將停用畫面微震、墨暈轉場與殘輪顫動，並讓敘事段落即時顯現。
+                  </div>
+                </div>
+              </section>
+
+              {/* Save Export / Import JSON */}
+              <section className="settings-card" aria-label="墨卷存檔匯出與匯入">
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                  <h3 style={{ margin: 0, fontSize: '1rem', letterSpacing: '0.12em' }}>
+                    墨卷存檔備份（JSON）
+                  </h3>
+                  <span className="seal-stamp seal-stamp--pale">
+                    第 {state.meta.cycleNumber} 輪
+                  </span>
+                </div>
+
+                <p style={{ margin: 0, fontSize: '0.8rem', lineHeight: 1.65, color: 'var(--ink-mid)' }}>
+                  可將目前輪迴進度、已歸還之名、已解鎖終局與現行旅途匯出為 JSON 檔案備份，或於其他裝置貼上／上傳匯入。
+                </p>
+
+                <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                  <button
+                    type="button"
+                    className="ink-btn ink-btn--primary ink-btn--sm"
+                    onClick={handleExportSave}
+                  >
+                    <InkSymbol id="scroll" size={14} />
+                    <span>匯出墨卷存檔 JSON</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    className="ink-btn ink-btn--sm"
+                    onClick={() => fileInputRef.current?.click()}
+                  >
+                    <InkSymbol id="envelope" size={14} />
+                    <span>選取 JSON 檔案匯入</span>
+                  </button>
+                  <input
+                    ref={fileInputRef}
+                    type="file"
+                    accept=".json,application/json"
+                    style={{ display: 'none' }}
+                    onChange={handleImportFile}
+                  />
+                </div>
+
+                <div className="settings-row">
+                  <label htmlFor="ink-save-json-input" style={{ fontSize: '0.78rem', fontWeight: 700 }}>
+                    存檔 JSON 檢視／貼上區
+                  </label>
+                  <textarea
+                    id="ink-save-json-input"
+                    className="settings-textarea"
+                    placeholder="點擊「匯出墨卷存檔 JSON」將顯示於此；或貼上已備份的 JSON 後點擊「匯入墨卷存檔 JSON」。"
+                    value={saveJsonText}
+                    onChange={(e) => setSaveJsonText(e.target.value)}
+                  />
+                </div>
+
+                <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+                  <button
+                    type="button"
+                    className="ink-btn ink-btn--sm"
+                    onClick={() => handleImportSaveText(saveJsonText)}
+                  >
+                    <span>匯入墨卷存檔 JSON</span>
+                  </button>
+                </div>
+
+                {saveFeedback && (
+                  <div
+                    className="save-feedback-box anim-fade-in"
+                    role="status"
+                    aria-live="polite"
+                    style={{
+                      borderStyle: saveFeedback.ok ? 'solid' : 'dashed',
+                    }}
+                  >
+                    <strong>{saveFeedback.ok ? '墨卷同步：' : '校驗提示：'}</strong>
+                    {saveFeedback.text}
+                  </div>
+                )}
+              </section>
             </div>
           )}
         </div>

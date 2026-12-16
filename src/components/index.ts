@@ -6,3 +6,5 @@ export { EventModal } from './EventModal';
 export { CampView } from './CampView';
 export { EndingCinema } from './EndingCinema';
 export { CodexModal } from './CodexModal';
+export { downloadBookmarkPng, renderBookmarkToCanvas } from './bookmarkExporter';
+

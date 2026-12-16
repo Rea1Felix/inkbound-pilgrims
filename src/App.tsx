@@ -1,7 +1,16 @@
 import React, { useEffect, useMemo } from 'react';
 import { useGame } from './state/gameStore';
-import { ENDINGS, PROLOGUE_BEATS, STORY_ACTS } from './data';
-import { InkPaperCanvas } from './visuals';
+import {
+  ENDINGS,
+  STORY_ACTS,
+  getNamelessLetterStage,
+  getPrologueBeatsForCycle,
+} from './data';
+import {
+  InkPaperCanvas,
+  InkTransitionCurtain,
+  NamelessLetterArt,
+} from './visuals';
 import { inkAudio } from './audio/inkAudio';
 import {
   CampView,
@@ -44,6 +53,11 @@ export const App: React.FC = () => {
     openCodex,
     closeCodex,
     toggleMute,
+    updateSettings,
+    exportSaveJson,
+    importSaveJson,
+    setLetterModalOpen,
+    triggerCombatImpact,
     clearColorEvent,
     dismissToast,
   } = useGame();
@@ -68,7 +82,7 @@ export const App: React.FC = () => {
     [state.mapNodes, state.currentNodeId]
   );
 
-  // Sync procedural Web Audio ambience with current screen & location
+  // Sync procedural Web Audio ambience with current screen, location & Story Act
   useEffect(() => {
     let mood: AmbienceMood = 'road';
     if (state.screen === 'title' || state.screen === 'prologue') {
@@ -82,8 +96,8 @@ export const App: React.FC = () => {
     } else {
       mood = 'road';
     }
-    inkAudio.setAmbience(mood);
-  }, [state.screen, currentNode?.type]);
+    inkAudio.setAmbience(mood, state.act);
+  }, [state.screen, state.act, currentNode?.type]);
 
   // Compute average active party Ink ratio to subtly shift world fading on InkPaperCanvas
   const averageInkRatio = useMemo(() => {
@@ -96,11 +110,28 @@ export const App: React.FC = () => {
     return sum / state.activePartyIds.length;
   }, [state.activePartyIds, state.travelers]);
 
+  const prologueBeats = useMemo(
+    () => getPrologueBeatsForCycle(state.meta.cycleNumber, state.meta),
+    [state.meta]
+  );
+
   const currentEnding = state.currentEndingId ? ENDINGS[state.currentEndingId] : ENDINGS.delivery;
   const currentActDef = STORY_ACTS[state.act];
+  const letterStage = getNamelessLetterStage(state.act);
+  const letterTruthRevealed =
+    state.storyFlags.includes('well_keeper_passed') ||
+    state.seenEventIds.includes('act3_well_reckoning') ||
+    currentNode?.type === 'well' ||
+    state.screen === 'ending';
 
   return (
-    <div className="ink-app-shell" data-screen={state.screen} data-act={state.act}>
+    <div
+      className="ink-app-shell"
+      data-screen={state.screen}
+      data-act={state.act}
+      data-reduced-motion={state.settings.reducedMotion ? 'true' : 'false'}
+      data-text-speed={state.settings.textSpeed}
+    >
       <InkPaperCanvas
         act={state.act}
         screen={state.screen}
@@ -108,7 +139,14 @@ export const App: React.FC = () => {
         colorEvent={state.activeColorEvent}
         colorEventBannerText={state.colorEventBannerText}
         averageInkRatio={averageInkRatio}
+        impactEffect={state.combatImpact}
+        reducedMotion={state.settings.reducedMotion}
         onColorEventComplete={clearColorEvent}
+      />
+
+      <InkTransitionCurtain
+        transitionKey={`${state.screen}:${state.act}`}
+        reducedMotion={state.settings.reducedMotion}
       />
 
       <main className="ink-stage">
@@ -124,9 +162,11 @@ export const App: React.FC = () => {
 
         {state.screen === 'prologue' && (
           <PrologueView
-            beats={PROLOGUE_BEATS}
+            beats={prologueBeats}
             cycleNumber={state.meta.cycleNumber}
             returnedNamesCount={state.meta.returnedNames.length}
+            textSpeed={state.settings.textSpeed}
+            reducedMotion={state.settings.reducedMotion}
             onComplete={completePrologue}
             onSkip={completePrologue}
           />
@@ -139,6 +179,7 @@ export const App: React.FC = () => {
             onUseLantern={useLantern}
             onOpenCampQuickView={openCampQuickView}
             onOpenCodex={openCodex}
+            onOpenLetter={() => setLetterModalOpen(true)}
             onToggleMute={toggleMute}
             onReturnTitle={returnToTitle}
           />
@@ -162,6 +203,7 @@ export const App: React.FC = () => {
             onSkipTurn={skipTurn}
             onFinishCombat={finishCombat}
             onFadedDefeat={triggerFadedDefeat}
+            onTriggerImpact={triggerCombatImpact}
           />
         )}
 
@@ -176,6 +218,7 @@ export const App: React.FC = () => {
             onCloseDialogue={closeCampDialogue}
             onPurchaseItem={purchaseItem}
             onLeaveCamp={leaveCamp}
+            onOpenLetter={() => setLetterModalOpen(true)}
           />
         )}
 
@@ -194,7 +237,60 @@ export const App: React.FC = () => {
           state={state}
           initialTab={state.codexInitialTab}
           onClose={closeCodex}
+          onUpdateSettings={updateSettings}
+          onExportSave={exportSaveJson}
+          onImportSave={importSaveJson}
         />
+      )}
+
+      {state.letterModalOpen && (
+        <div
+          className="ink-modal-backdrop ink-letter-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-label="無名之信"
+          style={{
+            position: 'fixed',
+            inset: 0,
+            zIndex: 60,
+            display: 'flex',
+            alignItems: 'flex-start',
+            justifyContent: 'center',
+            padding: '20px',
+            backgroundColor: 'rgba(17, 17, 17, 0.58)',
+            backdropFilter: 'blur(3px)',
+            overflowY: 'auto',
+          }}
+          onClick={(e) => {
+            if (e.target === e.currentTarget) {
+              setLetterModalOpen(false);
+            }
+          }}
+        >
+          <div
+            className="ink-letter-modal-wrap"
+            style={{
+              margin: 'auto 0',
+              width: '100%',
+              display: 'flex',
+              justifyContent: 'center',
+            }}
+            onClick={(e) => {
+              if (e.target === e.currentTarget) {
+                setLetterModalOpen(false);
+              }
+            }}
+          >
+            <NamelessLetterArt
+              act={state.act}
+              letterInk={state.letterInk}
+              stage={letterStage}
+              truthRevealed={letterTruthRevealed}
+              cycleNumber={state.meta.cycleNumber}
+              onClose={() => setLetterModalOpen(false)}
+            />
+          </div>
+        </div>
       )}
 
       {state.toastMessage && (

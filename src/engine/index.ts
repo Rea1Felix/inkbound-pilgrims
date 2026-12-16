@@ -22,6 +22,7 @@ export {
 export {
   DEFAULT_FEED_INK_AMOUNT,
   advanceOrEndPlayerTurn,
+  applyCombatStartSynergies,
   createCombatState,
   executeEnemyTurn,
   executeFeedInk,
@@ -39,6 +40,21 @@ export {
 } from './combatEngine';
 
 export {
+  SYNERGY_DEFINITIONS,
+  SYNERGY_LIST,
+  evaluateSkillSynergyModifiers,
+  getActiveSynergies,
+  getActiveSynergyIds,
+  getAllSynergyStates,
+  getSynergyOpeningInkRecovery,
+  getSynergyTravelDiscount,
+  hasActiveSynergy,
+  type SkillSynergyEvaluation,
+} from './synergies';
+
+export {
+  SAVE_EXPORT_VERSION,
+  buildSaveExportPayload,
   calculateCampMendAmount,
   canAffordMarketItem,
   createInitialMetaProgress,
@@ -48,12 +64,15 @@ export {
   getEffectiveItemPrice,
   getEligibleCampDialogues,
   hasRestedAtCurrentCamp,
+  parseSaveImportPayload,
   performCampRest,
   purchaseMarketItem,
+  sanitizeUserSettings,
   type CampMendBreakdown,
   type CampRestResult,
   type EndingAvailability,
   type MarketAffordability,
   type MarketGenerationResult,
   type MarketPurchaseResult,
+  type ParsedSaveImport,
 } from './economyAndMeta';
