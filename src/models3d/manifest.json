@@ -1,5 +1,5 @@
 {
-  "version": "1.1.0",
+  "version": "1.2.0",
   "totalModels": 28,
   "items": [
     {
@@ -8,7 +8,7 @@
       "name": "鈴",
       "subtitle": "狐狸／信使",
       "glbPath": "/assets/models/traveler/ling.glb",
-      "byteLength": 685144,
+      "byteLength": 740900,
       "vertices": 10114,
       "triangles": 15142,
       "parts": 126
@@ -19,7 +19,7 @@
       "name": "羽",
       "subtitle": "小鳥／斥候",
       "glbPath": "/assets/models/traveler/yu.glb",
-      "byteLength": 728272,
+      "byteLength": 784468,
       "vertices": 10247,
       "triangles": 15342,
       "parts": 145
@@ -30,7 +30,7 @@
       "name": "圓",
       "subtitle": "小龍／法師",
       "glbPath": "/assets/models/traveler/yuan.glb",
-      "byteLength": 699828,
+      "byteLength": 755200,
       "vertices": 10591,
       "triangles": 16192,
       "parts": 122
@@ -41,7 +41,7 @@
       "name": "骸翁",
       "subtitle": "公羊／祭司",
       "glbPath": "/assets/models/traveler/haiweng.glb",
-      "byteLength": 715740,
+      "byteLength": 770244,
       "vertices": 10681,
       "triangles": 16412,
       "parts": 116
@@ -52,7 +52,7 @@
       "name": "馱",
       "subtitle": "氂牛／行商",
       "glbPath": "/assets/models/traveler/tuo.glb",
-      "byteLength": 847212,
+      "byteLength": 902080,
       "vertices": 12342,
       "triangles": 17894,
       "parts": 157
@@ -63,7 +63,7 @@
       "name": "影",
       "subtitle": "狼／遊俠",
       "glbPath": "/assets/models/traveler/ying.glb",
-      "byteLength": 563868,
+      "byteLength": 619968,
       "vertices": 8637,
       "triangles": 12962,
       "parts": 98
@@ -74,7 +74,7 @@
       "name": "守",
       "subtitle": "熊貓／武僧",
       "glbPath": "/assets/models/traveler/shou.glb",
-      "byteLength": 811056,
+      "byteLength": 866232,
       "vertices": 14027,
       "triangles": 19064,
       "parts": 156
@@ -85,7 +85,7 @@
       "name": "燈",
       "subtitle": "兔子／持燈人",
       "glbPath": "/assets/models/traveler/deng.glb",
-      "byteLength": 672048,
+      "byteLength": 727824,
       "vertices": 9899,
       "triangles": 14610,
       "parts": 123
@@ -96,7 +96,7 @@
       "name": "咒",
       "subtitle": "貓／咒術師",
       "glbPath": "/assets/models/traveler/zhou.glb",
-      "byteLength": 726012,
+      "byteLength": 780860,
       "vertices": 10297,
       "triangles": 14714,
       "parts": 144
@@ -107,7 +107,7 @@
       "name": "角",
       "subtitle": "角獸／褪色者",
       "glbPath": "/assets/models/traveler/jiao.glb",
-      "byteLength": 985788,
+      "byteLength": 1041236,
       "vertices": 13706,
       "triangles": 21810,
       "parts": 188
@@ -118,7 +118,7 @@
       "name": "忠",
       "subtitle": "狗／退役信使",
       "glbPath": "/assets/models/traveler/zhong.glb",
-      "byteLength": 488956,
+      "byteLength": 545260,
       "vertices": 7131,
       "triangles": 10750,
       "parts": 93
@@ -129,7 +129,7 @@
       "name": "無面行者",
       "subtitle": "停在「缺」與「輪」之間的迷途者",
       "glbPath": "/assets/models/enemy/faceless_walker.glb",
-      "byteLength": 489120,
+      "byteLength": 536536,
       "vertices": 7667,
       "triangles": 12978,
       "parts": 72
@@ -140,7 +140,7 @@
       "name": "墨蛭",
       "subtitle": "貼著舊墨路蠕動的空白寄生影",
       "glbPath": "/assets/models/enemy/ink_leech.glb",
-      "byteLength": 757244,
+      "byteLength": 784016,
       "vertices": 12713,
       "triangles": 20998,
       "parts": 102
@@ -151,7 +151,7 @@
       "name": "殘頁低語",
       "subtitle": "藏在白霧裡的失主書信殘魂",
       "glbPath": "/assets/models/enemy/torn_whisper.glb",
-      "byteLength": 799164,
+      "byteLength": 823860,
       "vertices": 11061,
       "triangles": 16090,
       "parts": 124
@@ -162,7 +162,7 @@
       "name": "空殼旅人",
       "subtitle": "仍背著空行囊走向未知處的輪廓",
       "glbPath": "/assets/models/enemy/hollow_pilgrim.glb",
-      "byteLength": 372776,
+      "byteLength": 419784,
       "vertices": 5961,
       "triangles": 9722,
       "parts": 50
@@ -173,7 +173,7 @@
       "name": "骸教執杖者",
       "subtitle": "替教團巡守骸原、攔截信使的抄名徒",
       "glbPath": "/assets/models/enemy/cult_acolyte.glb",
-      "byteLength": 356448,
+      "byteLength": 403796,
       "vertices": 6256,
       "triangles": 10710,
       "parts": 37
@@ -184,7 +184,7 @@
       "name": "骸翁・祭司首領態",
       "subtitle": "骷髏教團長老・不歸還之誓的守護者",
       "glbPath": "/assets/models/enemy/skull_elder_haiweng.glb",
-      "byteLength": 1049192,
+      "byteLength": 1094648,
       "vertices": 18544,
       "triangles": 31016,
       "parts": 115
@@ -195,7 +195,7 @@
       "name": "巨大空白獸「未名」",
       "subtitle": "吞食數百個名字卻依舊空洞的教團巨獸",
       "glbPath": "/assets/models/enemy/unnamed_titan.glb",
-      "byteLength": 1147276,
+      "byteLength": 1181852,
       "vertices": 16666,
       "triangles": 25708,
       "parts": 179
@@ -206,7 +206,7 @@
       "name": "守・井畔試煉態",
       "subtitle": "守井僧團最後一人・試煉決心者",
       "glbPath": "/assets/models/enemy/well_keeper_shou.glb",
-      "byteLength": 998296,
+      "byteLength": 1044764,
       "vertices": 18731,
       "triangles": 31206,
       "parts": 94
@@ -217,7 +217,7 @@
       "name": "前輪殘響",
       "subtitle": "往輪旅途中褪成純白的故人輪廓",
       "glbPath": "/assets/models/enemy/faded_echo.glb",
-      "byteLength": 384688,
+      "byteLength": 441748,
       "vertices": 6436,
       "triangles": 10466,
       "parts": 47
@@ -228,7 +228,7 @@
       "name": "起點驛站",
       "subtitle": "信使落腳處・掛滿未送達之信",
       "glbPath": "/assets/models/landmark/station.glb",
-      "byteLength": 848740,
+      "byteLength": 893792,
       "vertices": 13490,
       "triangles": 12452,
       "parts": 159
@@ -239,7 +239,7 @@
       "name": "白境荒原",
       "subtitle": "風蝕殘碑・枯墨荒途",
       "glbPath": "/assets/models/landmark/wasteland.glb",
-      "byteLength": 1057148,
+      "byteLength": 1102788,
       "vertices": 18617,
       "triangles": 17944,
       "parts": 171
@@ -250,7 +250,7 @@
       "name": "廢村「淡水村」",
       "subtitle": "乾涸古橋・褪色殘屋與新芽",
       "glbPath": "/assets/models/landmark/ruined_village.glb",
-      "byteLength": 828272,
+      "byteLength": 873796,
       "vertices": 15530,
       "triangles": 10036,
       "parts": 139
@@ -261,7 +261,7 @@
       "name": "行商市集",
       "subtitle": "補丁商帳・墨瓶名卷與算盤秤台",
       "glbPath": "/assets/models/landmark/market.glb",
-      "byteLength": 805280,
+      "byteLength": 850200,
       "vertices": 12244,
       "triangles": 12584,
       "parts": 148
@@ -272,7 +272,7 @@
       "name": "教團領地「骸原」",
       "subtitle": "裂石祭壇・五杖獸骨與冥火盆",
       "glbPath": "/assets/models/landmark/cult_territory.glb",
-      "byteLength": 1013988,
+      "byteLength": 1059160,
       "vertices": 17475,
       "triangles": 25868,
       "parts": 133
@@ -283,7 +283,7 @@
       "name": "未寫之處",
       "subtitle": "懸空斷階・浮紙墨框與引路鐵燈",
       "glbPath": "/assets/models/landmark/unwritten.glb",
-      "byteLength": 775808,
+      "byteLength": 819760,
       "vertices": 9938,
       "triangles": 9776,
       "parts": 185
@@ -294,7 +294,7 @@
       "name": "營地燈火",
       "subtitle": "河石紙爐・原木長凳與縫補斗篷架",
       "glbPath": "/assets/models/landmark/camp.glb",
-      "byteLength": 850856,
+      "byteLength": 896552,
       "vertices": 14588,
       "triangles": 13404,
       "parts": 144
@@ -305,7 +305,7 @@
       "name": "源頭之井",
       "subtitle": "八角石壇・反光黑水與歸還金波",
       "glbPath": "/assets/models/landmark/well.glb",
-      "byteLength": 1000548,
+      "byteLength": 1046400,
       "vertices": 16313,
       "triangles": 22132,
       "parts": 163

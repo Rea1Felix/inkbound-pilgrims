@@ -4,9 +4,10 @@ import { fileURLToPath } from 'node:url';
 import * as THREE from 'three';
 import {
   ALL_INK_MODEL_SPECS,
+  ALL_MODEL_ANIM_STATES,
   buildInkModel,
   createSumiPalette,
-  exportObjectToGlbBytes,
+  exportInkModelToGlbBytes,
   isValidGlbHeader,
   type ModelAssetManifest,
   type ModelManifestItem,
@@ -53,6 +54,14 @@ function assertCleanGeometry(root: THREE.Object3D, modelId: string): THREE.Box3 
   return box;
 }
 
+function parseEmbeddedGlbAnimationCount(bytes: Uint8Array): number {
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const jsonChunkLength = view.getUint32(12, true);
+  const jsonText = new TextDecoder().decode(bytes.subarray(20, 20 + jsonChunkLength));
+  const parsed = JSON.parse(jsonText) as { animations?: unknown[] };
+  return Array.isArray(parsed.animations) ? parsed.animations.length : 0;
+}
+
 async function main(): Promise<void> {
   const palette = createSumiPalette('none');
   const items: ModelManifestItem[] = [];
@@ -65,10 +74,17 @@ async function main(): Promise<void> {
       sourceTravelerId: 'ling',
     });
     const box = assertCleanGeometry(built.root, `${spec.kind}:${spec.id}`);
-    const glbBytes = await exportObjectToGlbBytes(built.root);
+    const glbBytes = await exportInkModelToGlbBytes(built);
 
     if (!isValidGlbHeader(glbBytes)) {
       throw new Error(`Invalid GLB binary header for ${spec.kind}:${spec.id}`);
+    }
+
+    const animCount = parseEmbeddedGlbAnimationCount(glbBytes);
+    if (animCount !== ALL_MODEL_ANIM_STATES.length) {
+      throw new Error(
+        `Expected ${ALL_MODEL_ANIM_STATES.length} embedded animations in ${spec.kind}:${spec.id}, got ${animCount}`
+      );
     }
 
     const relativeGlbPath = `/assets/models/${spec.kind}/${spec.id}.glb`;
@@ -99,16 +115,14 @@ async function main(): Promise<void> {
     console.log(
       `[${spec.kind.padEnd(8)}] ${spec.id.padEnd(20)} ${spec.name.padEnd(10)} | tris=${String(
         built.stats.triangles
-      ).padStart(6)} | parts=${String(built.stats.parts).padStart(3)} | size=${dims.x.toFixed(
+      ).padStart(6)} | anims=${animCount} | size=${dims.x.toFixed(2)}x${dims.y.toFixed(
         2
-      )}x${dims.y.toFixed(2)}x${dims.z.toFixed(2)} | glb=${(glbBytes.byteLength / 1024).toFixed(
-        1
-      )} KB`
+      )}x${dims.z.toFixed(2)} | glb=${(glbBytes.byteLength / 1024).toFixed(1)} KB`
     );
   }
 
   const manifest: ModelAssetManifest = {
-    version: '1.1.0',
+    version: '1.2.0',
     totalModels: items.length,
     items,
   };
@@ -122,7 +136,7 @@ async function main(): Promise<void> {
   }
 
   console.log(
-    `Verified ${items.length} 3D models (${totalVertices.toLocaleString()} vertices, ${totalTriangles.toLocaleString()} triangles, ${(
+    `Verified ${items.length} 3D models with ${ALL_MODEL_ANIM_STATES.length} embedded fighting/movement clips each (${totalVertices.toLocaleString()} vertices, ${totalTriangles.toLocaleString()} triangles, ${(
       totalBytes /
       (1024 * 1024)
     ).toFixed(2)} MB GLB total).`

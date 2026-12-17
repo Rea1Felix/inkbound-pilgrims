@@ -6,13 +6,15 @@ import {
   ALL_ENEMY_SPECS,
   ALL_TRAVELER_SPECS,
   ALL_WORLD_LANDMARK_SPECS,
+  CombatArenaDirector,
   SUMI_HEX,
   animateInkModel,
   applyFadingStageToModel,
   buildInkModel,
   createSumiPalette,
   downloadGlbInBrowser,
-  exportObjectToGlbBytes,
+  exportInkModelToGlbBytes,
+  type ArenaCalloutState,
   type BuiltInkModel,
   type InkModelCategory,
   type ModelAnimState,
@@ -22,6 +24,8 @@ import {
 import {
   FADING_STAGE_META,
   type ActiveColorEvent,
+  type CombatActionBeat,
+  type CombatChoreographyKind,
   type FadingStage,
   type GameState,
   type TravelerId,
@@ -37,6 +41,8 @@ export interface InkModelViewer3DProps {
   colorEvent?: ActiveColorEvent;
   cloakPatchCount?: number;
   sourceTravelerId?: TravelerId;
+  duelMode?: boolean;
+  duelOpponentId?: string;
   autoRotate?: boolean;
   interactive?: boolean;
   reducedMotion?: boolean;
@@ -65,6 +71,84 @@ function disposePalette(palette: ReturnType<typeof createSumiPalette>): void {
   });
 }
 
+function buildDuelExchangeBeat(
+  stepIdx: number,
+  category: InkModelCategory,
+  modelId: string,
+  seq: number
+): CombatActionBeat {
+  const isTravelerLead = category !== 'enemy';
+  const allyId = isTravelerLead ? modelId : 'ying';
+  const enemyId = isTravelerLead ? 'spar_foe' : modelId;
+
+  const signatureMove: { choreography: CombatChoreographyKind; label: string; dmg: number } =
+    allyId === 'ling'
+      ? { choreography: 'bell_wave', label: '清鈴破白', dmg: 11 }
+      : allyId === 'deng'
+        ? { choreography: 'lantern_flare', label: '燃燈照影', dmg: 10 }
+        : allyId === 'yuan'
+          ? { choreography: 'ranged_orb', label: '墨源爆湧', dmg: 18 }
+          : allyId === 'zhou' || allyId === 'haiweng'
+            ? { choreography: 'curse_siphon', label: '弦月奪墨', dmg: 13 }
+            : { choreography: 'melee_slash', label: '踏步疾斬', dmg: 14 };
+
+  const phase = stepIdx % 4;
+  if (phase === 0) {
+    return {
+      id: `duel_${seq}`,
+      seq,
+      actorSide: 'ally',
+      actorId: allyId,
+      targetSide: 'enemy',
+      targetIds: [enemyId],
+      choreography: 'melee_slash',
+      label: '突進揮斬',
+      totalDamage: 12,
+      timestamp: Date.now(),
+    };
+  }
+  if (phase === 1) {
+    return {
+      id: `duel_${seq}`,
+      seq,
+      actorSide: 'enemy',
+      actorId: enemyId,
+      targetSide: 'ally',
+      targetIds: [allyId],
+      choreography: 'melee_slash',
+      label: '空白撲噬',
+      evadedTargetIds: [allyId],
+      timestamp: Date.now(),
+    };
+  }
+  if (phase === 2) {
+    return {
+      id: `duel_${seq}`,
+      seq,
+      actorSide: 'ally',
+      actorId: allyId,
+      targetSide: 'enemy',
+      targetIds: [enemyId],
+      choreography: signatureMove.choreography,
+      label: signatureMove.label,
+      totalDamage: signatureMove.dmg,
+      timestamp: Date.now(),
+    };
+  }
+  return {
+    id: `duel_${seq}`,
+    seq,
+    actorSide: 'enemy',
+    actorId: enemyId,
+    targetSide: 'ally',
+    targetIds: [allyId],
+    choreography: enemyId === 'unnamed_titan' ? 'curse_siphon' : 'ranged_orb',
+    label: '墨霧反撲',
+    totalDamage: 7,
+    timestamp: Date.now(),
+  };
+}
+
 export const InkModelViewer3D: React.FC<InkModelViewer3DProps> = ({
   category,
   modelId,
@@ -74,6 +158,8 @@ export const InkModelViewer3D: React.FC<InkModelViewer3DProps> = ({
   colorEvent = 'none',
   cloakPatchCount,
   sourceTravelerId = 'ling',
+  duelMode = false,
+  duelOpponentId,
   autoRotate = true,
   interactive = true,
   reducedMotion = false,
@@ -86,10 +172,13 @@ export const InkModelViewer3D: React.FC<InkModelViewer3DProps> = ({
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const [webglFailed, setWebglFailed] = useState(false);
+  const [duelCallout, setDuelCallout] = useState<ArenaCalloutState>(null);
+
+  const canDuel = duelMode && category !== 'landmark';
 
   const orbitRef = useRef({
-    yaw: initialYaw,
-    pitch: initialPitch,
+    yaw: canDuel ? 0.06 : initialYaw,
+    pitch: canDuel ? 0.24 : initialPitch,
     zoom: zoomMultiplier,
     dragging: false,
     lastX: 0,
@@ -116,15 +205,16 @@ export const InkModelViewer3D: React.FC<InkModelViewer3DProps> = ({
   };
 
   const builtRef = useRef<{
-    model: BuiltInkModel;
+    primary: BuiltInkModel;
+    opponent: BuiltInkModel | null;
     palette: ReturnType<typeof createSumiPalette>;
   } | null>(null);
 
   useEffect(() => {
-    orbitRef.current.yaw = initialYaw;
-    orbitRef.current.pitch = initialPitch;
+    orbitRef.current.yaw = canDuel ? 0.06 : initialYaw;
+    orbitRef.current.pitch = canDuel ? 0.24 : initialPitch;
     orbitRef.current.zoom = zoomMultiplier;
-  }, [category, modelId, initialYaw, initialPitch, zoomMultiplier]);
+  }, [category, modelId, canDuel, initialYaw, initialPitch, zoomMultiplier]);
 
   useEffect(() => {
     const container = containerRef.current;
@@ -152,7 +242,7 @@ export const InkModelViewer3D: React.FC<InkModelViewer3DProps> = ({
     container.appendChild(renderer.domElement);
 
     const scene = new THREE.Scene();
-    const camera = new THREE.PerspectiveCamera(34, 1, 0.1, 60);
+    const camera = new THREE.PerspectiveCamera(32, 1, 0.1, 60);
 
     const ambient = new THREE.AmbientLight(0xffffff, 0.78);
     scene.add(ambient);
@@ -166,37 +256,110 @@ export const InkModelViewer3D: React.FC<InkModelViewer3DProps> = ({
     scene.add(rimLight);
 
     const palette = createSumiPalette(livePropsRef.current.colorEvent);
-    const built = buildInkModel(category, modelId, palette, {
+    const primary = buildInkModel(category, modelId, palette, {
       cloakPatchCount,
       sourceTravelerId,
       colorEvent: livePropsRef.current.colorEvent,
     });
-    scene.add(built.root);
-    builtRef.current = { model: built, palette };
+    scene.add(primary.root);
 
-    built.root.updateMatrixWorld(true);
-    const box = new THREE.Box3().setFromObject(built.root);
-    const size = new THREE.Vector3();
-    const center = new THREE.Vector3();
-    box.getSize(size);
-    box.getCenter(center);
+    let opponent: BuiltInkModel | null = null;
+    let director: CombatArenaDirector | null = null;
+    const vfxGroup = new THREE.Group();
+    scene.add(vfxGroup);
 
-    built.root.position.x -= center.x;
-    built.root.position.z -= center.z;
-    const maxDim = Math.max(size.x, size.y, size.z, 0.8);
-    orbitRef.current.targetY = size.y * 0.48 + Math.max(0, box.min.y);
-    orbitRef.current.baseRadius = maxDim * (category === 'landmark' ? 1.55 : 1.78);
+    const allyKey = category !== 'enemy' ? `ally:${modelId}` : 'ally:ying';
+    const enemyKey = category !== 'enemy' ? 'enemy:spar_foe' : `enemy:${modelId}`;
+
+    if (canDuel) {
+      if (category === 'traveler') {
+        const foeArt = duelOpponentId ?? 'cult_acolyte';
+        opponent = buildInkModel('enemy', foeArt, palette, {
+          colorEvent: livePropsRef.current.colorEvent,
+        });
+      } else {
+        const heroId = duelOpponentId ?? 'ying';
+        opponent = buildInkModel('traveler', heroId, palette, {
+          colorEvent: livePropsRef.current.colorEvent,
+        });
+      }
+      scene.add(opponent.root);
+
+      director = new CombatArenaDirector(vfxGroup, palette);
+      const allyHome = new THREE.Vector3(-1.42, 0, 0.08);
+      const enemyHome = new THREE.Vector3(1.42, 0, -0.06);
+      const allyYaw = Math.PI * 0.42;
+      const enemyYaw = -Math.PI * 0.42;
+
+      if (category === 'traveler') {
+        primary.root.position.copy(allyHome);
+        primary.root.rotation.y = allyYaw;
+        opponent.root.position.copy(enemyHome);
+        opponent.root.rotation.y = enemyYaw;
+      } else {
+        opponent.root.position.copy(allyHome);
+        opponent.root.rotation.y = allyYaw;
+        primary.root.position.copy(enemyHome);
+        primary.root.rotation.y = enemyYaw;
+      }
+
+      director.setFighters([
+        {
+          key: allyKey,
+          side: 'ally',
+          id: category !== 'enemy' ? modelId : 'ying',
+          homePos: allyHome,
+          homeYaw: allyYaw,
+        },
+        {
+          key: enemyKey,
+          side: 'enemy',
+          id: category !== 'enemy' ? 'spar_foe' : modelId,
+          homePos: enemyHome,
+          homeYaw: enemyYaw,
+          isBoss: modelId === 'unnamed_titan' || modelId === 'skull_elder_haiweng',
+        },
+      ]);
+
+      orbitRef.current.targetY = 0.88;
+      orbitRef.current.baseRadius = modelId === 'unnamed_titan' ? 6.4 : 5.25;
+    } else {
+      primary.root.updateMatrixWorld(true);
+      const box = new THREE.Box3().setFromObject(primary.root);
+      const size = new THREE.Vector3();
+      const center = new THREE.Vector3();
+      box.getSize(size);
+      box.getCenter(center);
+
+      primary.root.position.x -= center.x;
+      primary.root.position.z -= center.z;
+      const maxDim = Math.max(size.x, size.y, size.z, 0.8);
+      orbitRef.current.targetY = size.y * 0.48 + Math.max(0, box.min.y);
+      orbitRef.current.baseRadius = maxDim * (category === 'landmark' ? 1.55 : 1.78);
+      setDuelCallout(null);
+    }
+
+    builtRef.current = { primary, opponent, palette };
 
     applyFadingStageToModel(
-      built,
+      primary,
       palette,
       livePropsRef.current.stage,
       livePropsRef.current.renderMode,
       livePropsRef.current.colorEvent
     );
+    if (opponent) {
+      applyFadingStageToModel(
+        opponent,
+        palette,
+        'vivid',
+        livePropsRef.current.renderMode,
+        livePropsRef.current.colorEvent
+      );
+    }
 
     if (onStatsReady) {
-      onStatsReady(built.stats);
+      onStatsReady(primary.stats);
     }
 
     const syncSize = () => {
@@ -216,6 +379,16 @@ export const InkModelViewer3D: React.FC<InkModelViewer3DProps> = ({
     let rafId = 0;
     const startMs = performance.now();
     let prevMs = startMs;
+    let duelStepIdx = 0;
+    let duelSeq = 1;
+    let idleCooldown = 0.22;
+    let lastCalloutKey = '';
+
+    if (canDuel && director) {
+      director.enqueueBeat(buildDuelExchangeBeat(0, category, modelId, 1));
+      duelStepIdx = 1;
+      duelSeq = 2;
+    }
 
     const tick = (nowMs: number) => {
       const dt = Math.min(0.05, (nowMs - prevMs) / 1000);
@@ -224,20 +397,88 @@ export const InkModelViewer3D: React.FC<InkModelViewer3DProps> = ({
       const live = livePropsRef.current;
       const orb = orbitRef.current;
 
-      if (live.autoRotate && !live.reducedMotion && !orb.dragging) {
+      if (live.autoRotate && !live.reducedMotion && !orb.dragging && !canDuel) {
         orb.yaw += dt * 0.38;
       }
 
-      animateInkModel(built, live.anim, live.stage, elapsed, 0, live.reducedMotion);
-
       const dist = orb.baseRadius * orb.zoom;
       const cosP = Math.cos(orb.pitch);
-      camera.position.set(
+      const orbitCamPos = new THREE.Vector3(
         Math.sin(orb.yaw) * cosP * dist,
         orb.targetY + Math.sin(orb.pitch) * dist,
         Math.cos(orb.yaw) * cosP * dist
       );
-      camera.lookAt(0, orb.targetY, 0);
+      const orbitLookAt = new THREE.Vector3(0, orb.targetY, 0);
+
+      if (canDuel && director && opponent) {
+        const frame = director.step(dt, orbitCamPos, orbitLookAt, live.reducedMotion);
+        if (!frame.isPlayingBeat) {
+          idleCooldown -= dt;
+          if (idleCooldown <= 0) {
+            director.enqueueBeat(buildDuelExchangeBeat(duelStepIdx, category, modelId, duelSeq));
+            duelStepIdx += 1;
+            duelSeq += 1;
+            idleCooldown = 0.28;
+          }
+        }
+
+        const allyModel = category === 'traveler' ? primary : opponent;
+        const enemyModel = category === 'traveler' ? opponent : primary;
+        const allyStage = category === 'traveler' ? live.stage : 'vivid';
+        const enemyStage = category === 'enemy' ? live.stage : 'vivid';
+
+        const allyPose = frame.actors.get(allyKey);
+        if (allyPose) {
+          allyModel.root.position.copy(allyPose.position);
+          allyModel.root.rotation.y = allyPose.yaw;
+          allyModel.root.scale.setScalar(allyPose.scale);
+          animateInkModel(
+            allyModel,
+            allyPose.anim,
+            allyStage,
+            elapsed,
+            0,
+            live.reducedMotion,
+            allyPose.animProgress
+          );
+        }
+
+        const enemyPose = frame.actors.get(enemyKey);
+        if (enemyPose) {
+          enemyModel.root.position.copy(enemyPose.position);
+          enemyModel.root.rotation.y = enemyPose.yaw;
+          enemyModel.root.scale.setScalar(enemyPose.scale);
+          animateInkModel(
+            enemyModel,
+            enemyPose.anim,
+            enemyStage,
+            elapsed,
+            0.5,
+            live.reducedMotion,
+            enemyPose.animProgress
+          );
+        }
+
+        const cKey = frame.callout
+          ? `${frame.callout.actorSide}:${frame.callout.label}:${frame.callout.impactText ?? ''}`
+          : '';
+        if (cKey !== lastCalloutKey) {
+          lastCalloutKey = cKey;
+          setDuelCallout(frame.callout);
+        }
+
+        if (orb.dragging) {
+          camera.position.copy(orbitCamPos);
+          camera.lookAt(orbitLookAt);
+        } else {
+          camera.position.copy(frame.camera.position);
+          camera.lookAt(frame.camera.lookAt);
+        }
+      } else {
+        animateInkModel(primary, live.anim, live.stage, elapsed, 0, live.reducedMotion);
+        camera.position.copy(orbitCamPos);
+        camera.lookAt(orbitLookAt);
+      }
 
       renderer.render(scene, camera);
       rafId = window.requestAnimationFrame(tick);
@@ -249,16 +490,21 @@ export const InkModelViewer3D: React.FC<InkModelViewer3DProps> = ({
       window.cancelAnimationFrame(rafId);
       resizeObserver?.disconnect();
       builtRef.current = null;
-      disposeObjectTree(built.root);
+      director?.dispose();
+      disposeObjectTree(primary.root);
+      if (opponent) disposeObjectTree(opponent.root);
       disposePalette(palette);
       renderer.dispose();
     };
-  }, [category, modelId, cloakPatchCount, sourceTravelerId, onStatsReady]);
+  }, [category, modelId, cloakPatchCount, sourceTravelerId, canDuel, duelOpponentId, onStatsReady]);
 
   useEffect(() => {
     const current = builtRef.current;
     if (!current) return;
-    applyFadingStageToModel(current.model, current.palette, stage, renderMode, colorEvent);
+    applyFadingStageToModel(current.primary, current.palette, stage, renderMode, colorEvent);
+    if (current.opponent) {
+      applyFadingStageToModel(current.opponent, current.palette, 'vivid', renderMode, colorEvent);
+    }
   }, [stage, renderMode, colorEvent]);
 
   const handlePointerDown = useCallback(
@@ -319,29 +565,45 @@ export const InkModelViewer3D: React.FC<InkModelViewer3DProps> = ({
   }
 
   return (
-    <div
-      ref={containerRef}
-      className={`ink-model-viewport ${interactive ? 'ink-model-viewport--interactive' : ''} ${className}`}
-      style={{ height }}
-      onPointerDown={handlePointerDown}
-      onPointerMove={handlePointerMove}
-      onPointerUp={handlePointerUp}
-      onPointerCancel={handlePointerUp}
-      onWheel={handleWheel}
-      role="img"
-      aria-label={`${modelId} 3D 水墨立體模型`}
-    />
+    <div style={{ position: 'relative', width: '100%' }}>
+      <div
+        ref={containerRef}
+        className={`ink-model-viewport ${interactive ? 'ink-model-viewport--interactive' : ''} ${className}`}
+        style={{ height }}
+        onPointerDown={handlePointerDown}
+        onPointerMove={handlePointerMove}
+        onPointerUp={handlePointerUp}
+        onPointerCancel={handlePointerUp}
+        onWheel={handleWheel}
+        role="img"
+        aria-label={`${modelId} 3D 水墨立體模型`}
+      />
+      {canDuel && duelCallout && (
+        <div
+          className={`combat-3d-callout ${
+            duelCallout.actorSide === 'enemy' ? 'combat-3d-callout--enemy' : ''
+          }`}
+        >
+          <strong>{duelCallout.label}</strong>
+          {duelCallout.impactText && <span>{duelCallout.impactText}</span>}
+        </div>
+      )}
+    </div>
   );
 };
 
 const FADING_ORDER: FadingStage[] = ['vivid', 'pale', 'missing', 'outline', 'white'];
 
 const ANIM_OPTIONS: Array<{ id: ModelAnimState; label: string }> = [
-  { id: 'idle', label: '待機' },
-  { id: 'walk', label: '行路' },
-  { id: 'cast', label: '施術' },
-  { id: 'hurt', label: '受創' },
-  { id: 'pacify', label: '禮敬' },
+  { id: 'attack_melee', label: '突進揮斬' },
+  { id: 'combo_flurry', label: '三連擊演武' },
+  { id: 'attack_skill', label: '蓄力術法' },
+  { id: 'dodge', label: '閃避側跳' },
+  { id: 'hurt', label: '受擊硬直' },
+  { id: 'walk', label: '踏途疾行' },
+  { id: 'idle', label: '呼吸待機' },
+  { id: 'cast', label: '施法吟誦' },
+  { id: 'pacify', label: '禮敬度化' },
 ];
 
 const RENDER_MODE_OPTIONS: Array<{ id: ModelRenderMode; label: string }> = [
@@ -364,7 +626,8 @@ export const InkModelStudioPanel: React.FC<InkModelStudioPanelProps> = ({
   const [category, setCategory] = useState<InkModelCategory>(initialCategory);
   const [selectedId, setSelectedId] = useState<string>(initialModelId);
   const [stage, setStage] = useState<FadingStage>('vivid');
-  const [anim, setAnim] = useState<ModelAnimState>('idle');
+  const [anim, setAnim] = useState<ModelAnimState>('attack_melee');
+  const [duelMode, setDuelMode] = useState<boolean>(initialCategory !== 'landmark');
   const [renderMode, setRenderMode] = useState<ModelRenderMode>('sumi_npr');
   const [colorEvent, setColorEvent] = useState<ActiveColorEvent>('none');
   const [autoRotate, setAutoRotate] = useState<boolean>(!state.settings.reducedMotion);
@@ -376,6 +639,7 @@ export const InkModelStudioPanel: React.FC<InkModelStudioPanelProps> = ({
   useEffect(() => {
     setCategory(initialCategory);
     setSelectedId(initialModelId);
+    setDuelMode(initialCategory !== 'landmark');
     setPatchOverride(null);
   }, [initialCategory, initialModelId]);
 
@@ -412,6 +676,7 @@ export const InkModelStudioPanel: React.FC<InkModelStudioPanelProps> = ({
     setCategory(next);
     setPatchOverride(null);
     setColorEvent('none');
+    setDuelMode(next !== 'landmark');
     if (next === 'traveler') setSelectedId('ling');
     else if (next === 'enemy') setSelectedId('unnamed_titan');
     else setSelectedId('well');
@@ -429,7 +694,7 @@ export const InkModelStudioPanel: React.FC<InkModelStudioPanelProps> = ({
         sourceTravelerId: echoSourceId,
         colorEvent,
       });
-      const bytes = await exportObjectToGlbBytes(built.root);
+      const bytes = await exportInkModelToGlbBytes(built);
       downloadGlbInBrowser(bytes, `inkbound-${category}-${activeSpec.id}.glb`);
       disposeObjectTree(built.root);
       disposePalette(palette);
@@ -481,7 +746,7 @@ export const InkModelStudioPanel: React.FC<InkModelStudioPanelProps> = ({
           disabled={exporting}
         >
           <InkSymbol id="scroll" size={14} />
-          <span>{exporting ? '封裝 GLB 中…' : `匯出 ${activeSpec.name} (.glb)`}</span>
+          <span>{exporting ? '封裝 9 段動畫 GLB…' : `匯出 ${activeSpec.name} (.glb 含 9 段動畫)`}</span>
         </button>
       </div>
 
@@ -524,9 +789,7 @@ export const InkModelStudioPanel: React.FC<InkModelStudioPanelProps> = ({
                 <span className="seal-stamp seal-stamp--pale">
                   {stats.triangles.toLocaleString()} 三角面
                 </span>
-                <span className="seal-stamp seal-stamp--pale">
-                  {stats.vertices.toLocaleString()} 頂點
-                </span>
+                <span className="seal-stamp seal-stamp--pale">9 段動畫軌</span>
                 <span className="seal-stamp seal-stamp--pale">{stats.parts} 部件</span>
               </div>
             )}
@@ -537,29 +800,102 @@ export const InkModelStudioPanel: React.FC<InkModelStudioPanelProps> = ({
             modelId={activeSpec.id}
             stage={stage}
             anim={anim}
+            duelMode={duelMode && category !== 'landmark'}
             renderMode={renderMode}
             colorEvent={colorEvent}
             cloakPatchCount={effectivePatchCount}
             sourceTravelerId={echoSourceId}
             autoRotate={autoRotate}
             reducedMotion={Boolean(state.settings.reducedMotion)}
-            height={340}
+            height={352}
             onStatsReady={setStats}
           />
 
           <div className="model-studio-hint">
-            <span>拖曳旋轉 360° 視角 · 滾輪縮放遠近 · 支援直接匯出標準 glTF 2.0 (.glb)</span>
-            <button
-              type="button"
-              className="ink-btn ink-btn--ghost ink-btn--sm"
-              onClick={() => setAutoRotate((v) => !v)}
-            >
-              <span>{autoRotate ? '轉盤：旋' : '轉盤：止'}</span>
-            </button>
+            <span>
+              {duelMode && category !== 'landmark'
+                ? '雙模實戰對招演武中 · 可隨時拖曳 360° 環繞觀戰 · 匯出 .glb 內含全部 9 段動作軌道'
+                : '單模檢視模式 · 拖曳旋轉 360° · 滾輪縮放 · 匯出 .glb 內含全部 9 段動作軌道'}
+            </span>
+            <div style={{ display: 'flex', gap: 6 }}>
+              {category !== 'landmark' && (
+                <button
+                  type="button"
+                  className={`ink-btn ink-btn--sm ${duelMode ? 'ink-btn--primary' : ''}`}
+                  onClick={() => {
+                    inkAudio.play('brush');
+                    setDuelMode((v) => !v);
+                  }}
+                >
+                  <span>{duelMode ? '對招演武：啟' : '對招演武：閉'}</span>
+                </button>
+              )}
+              {(!duelMode || category === 'landmark') && (
+                <button
+                  type="button"
+                  className="ink-btn ink-btn--ghost ink-btn--sm"
+                  onClick={() => setAutoRotate((v) => !v)}
+                >
+                  <span>{autoRotate ? '轉盤：旋' : '轉盤：止'}</span>
+                </button>
+              )}
+            </div>
           </div>
         </div>
 
         <div className="model-studio-controls ink-frame--soft">
+          {category !== 'landmark' && (
+            <div className="model-control-group">
+              <span className="model-control-label">演武模式切換</span>
+              <div className="model-pill-row">
+                <button
+                  type="button"
+                  className={`ink-btn ink-btn--sm ${duelMode ? 'ink-btn--primary' : ''}`}
+                  onClick={() => {
+                    inkAudio.play('brush');
+                    setDuelMode(true);
+                  }}
+                >
+                  <span>雙模實戰對打</span>
+                </button>
+                <button
+                  type="button"
+                  className={`ink-btn ink-btn--sm ${!duelMode ? 'ink-btn--primary' : ''}`}
+                  onClick={() => {
+                    inkAudio.play('brush');
+                    setDuelMode(false);
+                  }}
+                >
+                  <span>單模招式拆解</span>
+                </button>
+              </div>
+            </div>
+          )}
+
+          <div className="model-control-group">
+            <span className="model-control-label">
+              {duelMode && category !== 'landmark'
+                ? '單模武術動作（點擊切換至單模拆解）'
+                : '武術與骨架動作（共 9 段，皆寫入 .glb）'}
+            </span>
+            <div className="model-pill-row">
+              {ANIM_OPTIONS.map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  className={`ink-btn ink-btn--sm ${!duelMode && anim === opt.id ? 'ink-btn--primary' : ''}`}
+                  onClick={() => {
+                    inkAudio.play('brush');
+                    setDuelMode(false);
+                    setAnim(opt.id);
+                  }}
+                >
+                  <span>{opt.label}</span>
+                </button>
+              ))}
+            </div>
+          </div>
+
           <div className="model-control-group">
             <span className="model-control-label">渲染檢視模式</span>
             <div className="model-pill-row">
@@ -571,25 +907,6 @@ export const InkModelStudioPanel: React.FC<InkModelStudioPanelProps> = ({
                   onClick={() => {
                     inkAudio.play('brush');
                     setRenderMode(opt.id);
-                  }}
-                >
-                  <span>{opt.label}</span>
-                </button>
-              ))}
-            </div>
-          </div>
-
-          <div className="model-control-group">
-            <span className="model-control-label">骨架動作預覽</span>
-            <div className="model-pill-row">
-              {ANIM_OPTIONS.map((opt) => (
-                <button
-                  key={opt.id}
-                  type="button"
-                  className={`ink-btn ink-btn--sm ${anim === opt.id ? 'ink-btn--primary' : ''}`}
-                  onClick={() => {
-                    inkAudio.play('brush');
-                    setAnim(opt.id);
                   }}
                 >
                   <span>{opt.label}</span>

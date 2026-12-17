@@ -1,5 +1,7 @@
 import * as THREE from 'three';
 import { GLTFExporter } from 'three/examples/jsm/exporters/GLTFExporter.js';
+import { buildModelAnimationClips } from './combatClips';
+import type { BuiltInkModel } from './types';
 
 function ensureNodeFileReaderPolyfill(): void {
   const g = globalThis as unknown as {
@@ -65,7 +67,10 @@ function convertMaterialForGltf(mat: THREE.Material): THREE.Material {
   return mat;
 }
 
-export async function exportObjectToGlbBytes(root: THREE.Object3D): Promise<Uint8Array> {
+export async function exportObjectToGlbBytes(
+  root: THREE.Object3D,
+  animations: THREE.AnimationClip[] = []
+): Promise<Uint8Array> {
   ensureNodeFileReaderPolyfill();
   root.updateMatrixWorld(true);
 
@@ -109,7 +114,7 @@ export async function exportObjectToGlbBytes(root: THREE.Object3D): Promise<Uint
         (error) => {
           reject(error);
         },
-        { binary: true, onlyVisible: false }
+        { binary: true, onlyVisible: false, animations }
       );
     });
   } finally {
@@ -120,6 +125,11 @@ export async function exportObjectToGlbBytes(root: THREE.Object3D): Promise<Uint
       tmp.dispose();
     }
   }
+}
+
+export async function exportInkModelToGlbBytes(model: BuiltInkModel): Promise<Uint8Array> {
+  const animations = buildModelAnimationClips(model);
+  return exportObjectToGlbBytes(model.root, animations);
 }
 
 export function isValidGlbHeader(bytes: Uint8Array): boolean {

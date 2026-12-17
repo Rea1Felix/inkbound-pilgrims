@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import type { ActiveColorEvent, FadingStage } from '../types/game';
+import { COMBAT_CLIP_DURATIONS, evaluateCombatRigPose } from './combatClips';
 import { SUMI_HEX, type SumiPalette } from './sumiMaterials';
 import type { BuiltInkModel, ModelAnimState, ModelRenderMode } from './types';
 
@@ -91,7 +92,8 @@ export function animateInkModel(
   stage: FadingStage,
   timeSec: number,
   phaseOffset = 0,
-  reducedMotion = false
+  reducedMotion = false,
+  explicitProgress01?: number
 ): void {
   const { sockets } = model;
   const t = timeSec + phaseOffset;
@@ -106,79 +108,34 @@ export function animateInkModel(
     return;
   }
 
-  let bodyY = 0;
-  let bodyZ = 0;
-  let bodyRotX = 0;
-  let bodyRotZ = 0;
-  let headRotX = 0;
-  let headRotY = 0;
-  let headRotZ = 0;
-  let propRotX = 0;
-  let propRotZ = 0;
-  let tailRotY = 0;
-  let cloakRotX = 0;
+  const duration = COMBAT_CLIP_DURATIONS[anim];
+  const cyclic = (((t / duration) % 1) + 1) % 1;
+  const phase01 =
+    explicitProgress01 !== undefined && Number.isFinite(explicitProgress01)
+      ? Math.min(1, Math.max(0, explicitProgress01))
+      : cyclic;
 
-  if (anim === 'idle') {
-    bodyY = Math.sin(t * 2.1) * 0.022;
-    headRotZ = Math.sin(t * 1.35) * 0.035;
-    headRotY = Math.sin(t * 0.85) * 0.05;
-    propRotZ = Math.sin(t * 2.1 + 0.6) * 0.025;
-    tailRotY = Math.sin(t * 2.6) * 0.16;
-    cloakRotX = Math.sin(t * 1.9) * 0.02;
-  } else if (anim === 'walk') {
-    const stride = t * 6.2;
-    bodyY = Math.abs(Math.sin(stride)) * 0.065;
-    bodyRotZ = Math.sin(stride) * 0.06;
-    bodyRotX = 0.06;
-    headRotX = -0.04 + Math.sin(stride * 2) * 0.03;
-    propRotX = Math.sin(stride) * 0.24;
-    tailRotY = Math.sin(stride) * 0.28;
-    cloakRotX = 0.07 + Math.abs(Math.sin(stride)) * 0.05;
-  } else if (anim === 'cast') {
-    const cycle = (t * 2.4) % (Math.PI * 2);
-    const lift = Math.max(0, Math.sin(cycle));
-    bodyY = lift * 0.075;
-    bodyZ = lift * 0.09;
-    bodyRotX = -0.08 * lift;
-    headRotX = -0.14 * lift;
-    propRotX = -0.52 * lift;
-    propRotZ = Math.sin(t * 14) * 0.05 * lift;
-    tailRotY = Math.sin(t * 7) * 0.25;
-    cloakRotX = 0.12 * lift;
-  } else if (anim === 'hurt') {
-    const decay = 0.5 + 0.5 * Math.sin(t * 4.5);
-    bodyZ = -0.08 * decay;
-    bodyRotX = 0.14 * decay;
-    bodyRotZ = Math.sin(t * 24) * 0.06 * decay;
-    headRotX = 0.18 * decay;
-    propRotZ = 0.2 * decay;
-  } else if (anim === 'pacify') {
-    const bow = 0.5 + 0.5 * Math.sin(t * 1.8);
-    bodyY = -0.02 * bow;
-    bodyRotX = 0.18 * bow;
-    headRotX = 0.22 * bow;
-    propRotX = 0.14 * bow;
-    tailRotY = Math.sin(t * 1.5) * 0.08;
-  }
+  const pose = evaluateCombatRigPose(anim, phase01, t);
+  let bodyRotZ = pose.bodyRot[2];
+  let headRotY = pose.headRot[1];
 
   if (stage === 'outline') {
     bodyRotZ += Math.sin(t * 31) * 0.014;
     headRotY += Math.cos(t * 27) * 0.014;
   }
 
-  sockets.bodyPivot.position.set(0, bodyY, bodyZ);
-  sockets.bodyPivot.rotation.set(bodyRotX, 0, bodyRotZ);
-  sockets.headPivot.rotation.set(headRotX, headRotY, headRotZ);
+  sockets.bodyPivot.position.set(pose.bodyPos[0], pose.bodyPos[1], pose.bodyPos[2]);
+  sockets.bodyPivot.rotation.set(pose.bodyRot[0], pose.bodyRot[1], bodyRotZ);
+  sockets.headPivot.rotation.set(pose.headRot[0], headRotY, pose.headRot[2]);
 
   if (sockets.propPivot) {
-    sockets.propPivot.rotation.x = propRotX;
-    sockets.propPivot.rotation.z = propRotZ;
+    sockets.propPivot.rotation.set(pose.propRot[0], pose.propRot[1], pose.propRot[2]);
   }
   if (sockets.tailPivot) {
-    sockets.tailPivot.rotation.y = tailRotY;
+    sockets.tailPivot.rotation.set(pose.tailRot[0], pose.tailRot[1], pose.tailRot[2]);
   }
   if (sockets.cloakPivot) {
-    sockets.cloakPivot.rotation.x = cloakRotX;
+    sockets.cloakPivot.rotation.set(pose.cloakRot[0], pose.cloakRot[1], pose.cloakRot[2]);
   }
   if (sockets.orbitPivot) {
     sockets.orbitPivot.rotation.y = t * 0.75;

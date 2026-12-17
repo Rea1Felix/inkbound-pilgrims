@@ -25,7 +25,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
 }) => {
   const [selectedId, setSelectedId] = useState<TravelerId>('ling');
   const [confirmReset, setConfirmReset] = useState(false);
-  const [showcaseMode, setShowcaseMode] = useState<'3d' | '2d'>('3d');
+  const [showcaseMode, setShowcaseMode] = useState<'duel' | '3d' | '2d'>('duel');
 
   const reducedMotion = Boolean(state.settings?.reducedMotion);
 
@@ -286,10 +286,17 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
           <div className="title-showcase-mode-bar">
             <button
               type="button"
+              className={`ink-btn ink-btn--sm ${showcaseMode === 'duel' ? 'ink-btn--primary' : 'ink-btn--ghost'}`}
+              onClick={() => setShowcaseMode('duel')}
+            >
+              <span>3D 對招演武</span>
+            </button>
+            <button
+              type="button"
               className={`ink-btn ink-btn--sm ${showcaseMode === '3d' ? 'ink-btn--primary' : 'ink-btn--ghost'}`}
               onClick={() => setShowcaseMode('3d')}
             >
-              <span>3D 立體墨模</span>
+              <span>3D 單模轉盤</span>
             </button>
             <button
               type="button"
@@ -300,7 +307,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
             </button>
           </div>
 
-          {showcaseMode === '3d' && (
+          {(showcaseMode === 'duel' || showcaseMode === '3d') && (
             <div className="title-3d-stage-card ink-frame--soft">
               <InkModelViewer3D
                 category="traveler"
@@ -310,10 +317,11 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
                     ? 'vivid'
                     : 'missing'
                 }
-                anim="idle"
+                anim="attack_melee"
+                duelMode={showcaseMode === 'duel'}
                 autoRotate={!reducedMotion}
                 reducedMotion={reducedMotion}
-                height={224}
+                height={236}
               />
               <div className="title-3d-pilgrim-tabs" role="list" aria-label="切換 3D 預覽旅人">
                 {showcaseTravelers.map(({ id, def, unlocked }) => (

@@ -3938,8 +3938,51 @@ html[data-reduced-motion='true'] *::after {
 
 .combat-3d-diorama-canvas {
   width: 100%;
-  height: 186px;
+  height: 214px;
   cursor: pointer;
+  transition: height 220ms var(--ease-brush);
+}
+
+.combat-3d-diorama-wrap--expanded .combat-3d-diorama-canvas {
+  height: 320px;
+}
+
+.combat-3d-toolbar {
+  position: absolute;
+  left: 10px;
+  top: 8px;
+  z-index: 4;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.combat-3d-callout {
+  position: absolute;
+  top: 10px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 5;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 14px;
+  background: var(--ink-deep);
+  color: var(--paper);
+  border: 1.5px solid var(--paper);
+  border-radius: var(--radius-ink-sm);
+  font-family: var(--font-serif);
+  font-size: 0.84rem;
+  letter-spacing: 0.12em;
+  box-shadow: 0 6px 18px rgba(17, 17, 17, 0.24);
+  pointer-events: none;
+  white-space: nowrap;
+}
+
+.combat-3d-callout--enemy {
+  background: var(--paper);
+  color: var(--ink-deep);
+  border-color: var(--ink-deep);
 }
 
 .combat-3d-diorama-caption {
