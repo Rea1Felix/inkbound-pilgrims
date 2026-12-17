@@ -262,7 +262,7 @@ export function createTatteredCloakGeometry(options: {
     let y = pos.getY(i);
     let z = pos.getZ(i);
 
-    const tDown = (halfH - y) / Math.max(0.01, options.height);
+    const tDown = Math.min(1, Math.max(0, (halfH - y) / Math.max(0.01, options.height)));
     const angle = Math.atan2(z, x);
     const normIdx = Math.min(
       radial,

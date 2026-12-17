@@ -13,15 +13,7 @@ export function applyFadingStageToModel(
   const { sockets } = model;
 
   const showFaces = stage === 'vivid' || stage === 'pale';
-  for (const feat of sockets.facialFeatures) {
-    feat.visible = showFaces;
-  }
-
   const showEyes = stage !== 'missing' && stage !== 'white';
-  for (const eye of sockets.eyeMeshes) {
-    eye.visible = showEyes;
-  }
-
   const isHollowOutline = stage === 'outline' || stage === 'white';
   const isGhostWhite = stage === 'white';
 
@@ -65,6 +57,14 @@ export function applyFadingStageToModel(
       if (outline.parent) outline.parent.visible = true;
       outline.visible = true;
     }
+  }
+
+  for (const feat of sockets.facialFeatures) {
+    feat.visible = showFaces && !isGhostWhite;
+  }
+
+  for (const eye of sockets.eyeMeshes) {
+    eye.visible = showEyes;
   }
 
   for (const sacred of sockets.sacredMeshes) {

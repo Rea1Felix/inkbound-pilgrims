@@ -28,6 +28,9 @@ jobs:
       - name: Unit & engine tests
         run: npm test
 
+      - name: Verify 3D models & GLB pipeline
+        run: npm run models:verify
+
       - name: Build (root base)
         run: npm run build
 

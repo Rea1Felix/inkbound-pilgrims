@@ -9,6 +9,8 @@
     "build": "tsc -b && vite build",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
+    "models:verify": "tsx scripts/build-glb-models.ts --verify",
+    "models:export": "tsx scripts/build-glb-models.ts --export",
     "preview": "vite preview"
   },
   "dependencies": {
@@ -17,6 +19,7 @@
     "three": "^0.187.0"
   },
   "devDependencies": {
+    "@types/node": "^26.6.12",
     "@types/react": "^19.0.0",
     "@types/react-dom": "^19.0.0",
     "@types/three": "^0.187.0",

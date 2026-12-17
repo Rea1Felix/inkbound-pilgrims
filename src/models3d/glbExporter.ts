@@ -1,4 +1,4 @@
-import type * as THREE from 'three';
+import * as THREE from 'three';
 import { GLTFExporter } from 'three/examples/jsm/exporters/GLTFExporter.js';
 
 function ensureNodeFileReaderPolyfill(): void {
@@ -49,28 +49,77 @@ function ensureNodeFileReaderPolyfill(): void {
   g.FileReader = MinimalNodeFileReader;
 }
 
+function convertMaterialForGltf(mat: THREE.Material): THREE.Material {
+  const toon = mat as THREE.MeshToonMaterial;
+  if (toon && toon.isMeshToonMaterial) {
+    return new THREE.MeshStandardMaterial({
+      name: toon.name,
+      color: toon.color.clone(),
+      emissive: toon.emissive.clone(),
+      emissiveIntensity: toon.emissiveIntensity,
+      roughness: 0.94,
+      metalness: 0.02,
+      side: toon.side,
+    });
+  }
+  return mat;
+}
+
 export async function exportObjectToGlbBytes(root: THREE.Object3D): Promise<Uint8Array> {
   ensureNodeFileReaderPolyfill();
   root.updateMatrixWorld(true);
-  const exporter = new GLTFExporter();
 
-  return new Promise<Uint8Array>((resolve, reject) => {
-    exporter.parse(
-      root,
-      (result) => {
-        if (result instanceof ArrayBuffer) {
-          resolve(new Uint8Array(result));
-        } else {
-          const json = JSON.stringify(result);
-          resolve(new TextEncoder().encode(json));
-        }
-      },
-      (error) => {
-        reject(error);
-      },
-      { binary: true, onlyVisible: false }
-    );
+  const savedMaterials: Array<{ mesh: THREE.Mesh; material: THREE.Material | THREE.Material[] }> = [];
+  const tempMaterials: THREE.Material[] = [];
+
+  root.traverse((obj) => {
+    const mesh = obj as THREE.Mesh;
+    if (!mesh.isMesh || !mesh.material) return;
+    if (Array.isArray(mesh.material)) {
+      const next = mesh.material.map((m) => {
+        const converted = convertMaterialForGltf(m);
+        if (converted !== m) tempMaterials.push(converted);
+        return converted;
+      });
+      savedMaterials.push({ mesh, material: mesh.material });
+      mesh.material = next;
+    } else {
+      const converted = convertMaterialForGltf(mesh.material);
+      if (converted !== mesh.material) {
+        tempMaterials.push(converted);
+        savedMaterials.push({ mesh, material: mesh.material });
+        mesh.material = converted;
+      }
+    }
   });
+
+  const exporter = new GLTFExporter();
+  try {
+    return await new Promise<Uint8Array>((resolve, reject) => {
+      exporter.parse(
+        root,
+        (result) => {
+          if (result instanceof ArrayBuffer) {
+            resolve(new Uint8Array(result));
+          } else {
+            const json = JSON.stringify(result);
+            resolve(new TextEncoder().encode(json));
+          }
+        },
+        (error) => {
+          reject(error);
+        },
+        { binary: true, onlyVisible: false }
+      );
+    });
+  } finally {
+    for (const entry of savedMaterials) {
+      entry.mesh.material = entry.material;
+    }
+    for (const tmp of tempMaterials) {
+      tmp.dispose();
+    }
+  }
 }
 
 export function isValidGlbHeader(bytes: Uint8Array): boolean {
