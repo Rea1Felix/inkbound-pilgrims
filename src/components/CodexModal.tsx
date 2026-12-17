@@ -12,7 +12,8 @@ import {
   TravelerId,
 } from '../types/game';
 import { CODEX_LORE_ENTRIES, ENDINGS, STORY_ACTS, TRAVELER_LIST, TRAVELERS } from '../data';
-import { CloakPatchCanvas, FadingPortrait, InkSymbol } from '../visuals';
+import { ALL_INK_MODEL_SPECS, type InkModelCategory } from '../models3d';
+import { CloakPatchCanvas, FadingPortrait, InkModelStudioPanel, InkSymbol } from '../visuals';
 import { inkAudio } from '../audio/inkAudio';
 
 const ENDING_ORDER: EndingId[] = ['delivery', 'cult', 'companionship', 'faded'];
@@ -45,6 +46,10 @@ export const CodexModal: React.FC<CodexModalProps> = ({
 }) => {
   const [tab, setTab] = useState<CodexTab>(initialTab);
   const [selectedTravelerId, setSelectedTravelerId] = useState<TravelerId>('ling');
+  const [studioTarget, setStudioTarget] = useState<{
+    category: InkModelCategory;
+    modelId: string;
+  }>({ category: 'traveler', modelId: 'ling' });
   const [selectedPatchId, setSelectedPatchId] = useState<string | null>(null);
   const [chronicleFilter, setChronicleFilter] = useState<JourneyLogCategory | 'all'>('all');
   const [saveJsonText, setSaveJsonText] = useState<string>('');
@@ -216,6 +221,13 @@ export const CodexModal: React.FC<CodexModalProps> = ({
               </button>
               <button
                 type="button"
+                className={`camp-tab ${tab === 'models' ? 'camp-tab--active' : ''}`}
+                onClick={() => switchTab('models')}
+              >
+                立體墨模 ({ALL_INK_MODEL_SPECS.length})
+              </button>
+              <button
+                type="button"
                 className={`camp-tab ${tab === 'names' ? 'camp-tab--active' : ''}`}
                 onClick={() => switchTab('names')}
               >
@@ -264,6 +276,14 @@ export const CodexModal: React.FC<CodexModalProps> = ({
 
         {/* Body */}
         <div className="codex-body">
+          {tab === 'models' && (
+            <InkModelStudioPanel
+              state={state}
+              initialCategory={studioTarget.category}
+              initialModelId={studioTarget.modelId}
+            />
+          )}
+
           {/* TAB 1: 11 TRAVELERS */}
           {tab === 'travelers' && (
             <div className="codex-travelers-layout">
@@ -341,6 +361,20 @@ export const CodexModal: React.FC<CodexModalProps> = ({
                       </p>
                       <div style={{ fontSize: '0.84rem', fontStyle: 'italic', color: 'var(--ink-mid)' }}>
                         「{selectedDef.storyHook}」
+                      </div>
+                      <div style={{ marginTop: 4 }}>
+                        <button
+                          type="button"
+                          className="ink-btn ink-btn--sm"
+                          onClick={() => {
+                            inkAudio.play('page_turn');
+                            setStudioTarget({ category: 'traveler', modelId: selectedDef.id });
+                            setTab('models');
+                          }}
+                        >
+                          <InkSymbol id={selectedDef.symbol} size={13} />
+                          <span>檢視 {selectedDef.name} 3D 立體墨模與匯出 .glb</span>
+                        </button>
                       </div>
                     </div>
                   </div>

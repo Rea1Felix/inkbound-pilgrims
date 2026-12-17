@@ -5,7 +5,7 @@ import {
   TravelerId,
 } from '../types/game';
 import { STORY_ACTS, TRAVELERS } from '../data';
-import { FadingPortrait, InkSymbol } from '../visuals';
+import { FadingPortrait, InkModelViewer3D, InkSymbol } from '../visuals';
 import { inkAudio } from '../audio/inkAudio';
 
 const SHOWCASE_ORDER: TravelerId[] = ['yu', 'deng', 'ling', 'yuan', 'jiao'];
@@ -25,6 +25,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
 }) => {
   const [selectedId, setSelectedId] = useState<TravelerId>('ling');
   const [confirmReset, setConfirmReset] = useState(false);
+  const [showcaseMode, setShowcaseMode] = useState<'duel' | '3d' | '2d'>('duel');
 
   const reducedMotion = Boolean(state.settings?.reducedMotion);
 
@@ -67,6 +68,9 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
       } else if (e.key === 'c' || e.key === 'C') {
         e.preventDefault();
         onOpenCodex('travelers');
+      } else if (e.key === 'v' || e.key === 'V') {
+        e.preventDefault();
+        onOpenCodex('models');
       } else if (e.key === 'm' || e.key === 'M') {
         e.preventDefault();
         onToggleMute();
@@ -259,6 +263,15 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
               <button
                 type="button"
                 className="ink-btn ink-btn--sm"
+                onClick={() => onOpenCodex('models')}
+              >
+                <InkSymbol id="eye" size={15} />
+                <span>立體墨模</span>
+                <span className="ink-kbd">V</span>
+              </button>
+              <button
+                type="button"
+                className="ink-btn ink-btn--sm"
                 onClick={() => onOpenCodex('names')}
               >
                 <InkSymbol id="well" size={15} gold={returnedCount > 0} />
@@ -270,39 +283,102 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
 
         {/* Right: Illustrated Pilgrim Showcase over Ink Horizon */}
         <div className="title-showcase">
-          <div className="title-pilgrim-stage" role="list" aria-label="白境旅人剪影">
-            {showcaseTravelers.map(({ id, def, unlocked, previewInk }) => {
-              const isLead = id === 'ling';
-              const isSelected = id === selectedId;
-              return (
-                <button
-                  key={id}
-                  type="button"
-                  role="listitem"
-                  className={`title-pilgrim-btn ${isLead ? 'title-pilgrim-btn--lead' : ''} ${
-                    isSelected ? 'title-pilgrim-btn--selected' : ''
-                  }`}
-                  onClick={() => handleSelectPilgrim(id)}
-                  title={`${def.name} — ${def.title}`}
-                >
-                  <FadingPortrait
-                    travelerId={id}
-                    ink={previewInk}
-                    maxInk={def.maxInk}
-                    size={isLead ? 'md' : 'sm'}
-                    active={isSelected}
-                    unmet={!unlocked}
-                    reducedMotion={reducedMotion}
-                    showStageSeal={false}
-                  />
-                  <span className="title-pilgrim-name">
-                    {def.name}
-                    {!unlocked && <span style={{ opacity: 0.5 }}>・淡</span>}
-                  </span>
-                </button>
-              );
-            })}
+          <div className="title-showcase-mode-bar">
+            <button
+              type="button"
+              className={`ink-btn ink-btn--sm ${showcaseMode === 'duel' ? 'ink-btn--primary' : 'ink-btn--ghost'}`}
+              onClick={() => setShowcaseMode('duel')}
+            >
+              <span>3D 對招演武</span>
+            </button>
+            <button
+              type="button"
+              className={`ink-btn ink-btn--sm ${showcaseMode === '3d' ? 'ink-btn--primary' : 'ink-btn--ghost'}`}
+              onClick={() => setShowcaseMode('3d')}
+            >
+              <span>3D 單模轉盤</span>
+            </button>
+            <button
+              type="button"
+              className={`ink-btn ink-btn--sm ${showcaseMode === '2d' ? 'ink-btn--primary' : 'ink-btn--ghost'}`}
+              onClick={() => setShowcaseMode('2d')}
+            >
+              <span>2D 原畫立繪</span>
+            </button>
           </div>
+
+          {(showcaseMode === 'duel' || showcaseMode === '3d') && (
+            <div className="title-3d-stage-card ink-frame--soft">
+              <InkModelViewer3D
+                category="traveler"
+                modelId={selectedId}
+                stage={
+                  showcaseTravelers.find((t) => t.id === selectedId)?.unlocked
+                    ? 'vivid'
+                    : 'missing'
+                }
+                anim="attack_melee"
+                duelMode={showcaseMode === 'duel'}
+                autoRotate={!reducedMotion}
+                reducedMotion={reducedMotion}
+                height={236}
+              />
+              <div className="title-3d-pilgrim-tabs" role="list" aria-label="切換 3D 預覽旅人">
+                {showcaseTravelers.map(({ id, def, unlocked }) => (
+                  <button
+                    key={id}
+                    type="button"
+                    role="listitem"
+                    className={`ink-btn ink-btn--sm ${
+                      id === selectedId ? 'ink-btn--primary' : ''
+                    }`}
+                    onClick={() => handleSelectPilgrim(id)}
+                  >
+                    <span>
+                      {def.name}
+                      {!unlocked ? '・淡' : ''}
+                    </span>
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {showcaseMode === '2d' && (
+            <div className="title-pilgrim-stage" role="list" aria-label="白境旅人剪影">
+              {showcaseTravelers.map(({ id, def, unlocked, previewInk }) => {
+                const isLead = id === 'ling';
+                const isSelected = id === selectedId;
+                return (
+                  <button
+                    key={id}
+                    type="button"
+                    role="listitem"
+                    className={`title-pilgrim-btn ${isLead ? 'title-pilgrim-btn--lead' : ''} ${
+                      isSelected ? 'title-pilgrim-btn--selected' : ''
+                    }`}
+                    onClick={() => handleSelectPilgrim(id)}
+                    title={`${def.name} — ${def.title}`}
+                  >
+                    <FadingPortrait
+                      travelerId={id}
+                      ink={previewInk}
+                      maxInk={def.maxInk}
+                      size={isLead ? 'md' : 'sm'}
+                      active={isSelected}
+                      unmet={!unlocked}
+                      reducedMotion={reducedMotion}
+                      showStageSeal={false}
+                    />
+                    <span className="title-pilgrim-name">
+                      {def.name}
+                      {!unlocked && <span style={{ opacity: 0.5 }}>・淡</span>}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
 
           <div className="title-horizon-line" aria-hidden="true" />
 
