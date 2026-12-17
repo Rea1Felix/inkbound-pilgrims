@@ -457,6 +457,35 @@ export interface CombatRewards {
   followUpEventId?: string;
 }
 
+export type CombatChoreographyKind =
+  | 'melee_slash'
+  | 'ranged_orb'
+  | 'curse_siphon'
+  | 'bell_wave'
+  | 'lantern_flare'
+  | 'guard_mend'
+  | 'feed_ink'
+  | 'pacify_ascend';
+
+export interface CombatActionBeat {
+  id: string;
+  seq: number;
+  actorSide: 'ally' | 'enemy';
+  actorId: string;
+  targetSide: 'ally' | 'enemy' | 'all_allies' | 'all_enemies' | 'self';
+  targetIds: string[];
+  choreography: CombatChoreographyKind;
+  label: string;
+  totalDamage?: number;
+  shieldGain?: number;
+  inkHeal?: number;
+  evadedTargetIds?: string[];
+  defeatedTargetIds?: string[];
+  pacifiedTargetIds?: string[];
+  sacredGold?: boolean;
+  timestamp: number;
+}
+
 export interface CombatState {
   encounterId: string;
   title: string;
@@ -469,6 +498,8 @@ export interface CombatState {
   enemies: CombatEnemyState[];
   log: CombatLogEntry[];
   recentVfx: CombatVfxEvent[];
+  actionBeats?: CombatActionBeat[];
+  nextBeatSeq?: number;
   rewards?: CombatRewards;
   // v1.0.0 companion synergy combat flags
   activeSynergies?: SynergyId[];

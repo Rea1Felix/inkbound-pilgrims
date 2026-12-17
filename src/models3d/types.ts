@@ -9,7 +9,16 @@ import type {
 
 export type InkModelCategory = 'traveler' | 'enemy' | 'landmark';
 
-export type ModelAnimState = 'idle' | 'walk' | 'cast' | 'hurt' | 'pacify';
+export type ModelAnimState =
+  | 'idle'
+  | 'walk'
+  | 'cast'
+  | 'attack_melee'
+  | 'attack_skill'
+  | 'combo_flurry'
+  | 'hurt'
+  | 'dodge'
+  | 'pacify';
 
 export type ModelRenderMode = 'sumi_npr' | 'wireframe' | 'clay';
 

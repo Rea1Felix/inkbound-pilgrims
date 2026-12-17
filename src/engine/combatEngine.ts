@@ -6,6 +6,8 @@
 import {
   ActiveColorEvent,
   CloakPatch,
+  CombatActionBeat,
+  CombatChoreographyKind,
   CombatEncounterDefinition,
   CombatEnemyState,
   CombatLogEntry,
@@ -37,6 +39,46 @@ import {
 export type { FeedInkPreview };
 
 export const DEFAULT_FEED_INK_AMOUNT = 6;
+
+const RANGED_CASTER_IDS = new Set<TravelerId>(['yuan', 'haiweng', 'zhou']);
+
+function classifyPlayerSkillChoreography(
+  casterId: TravelerId,
+  skill: SkillDefinition,
+  pacifiedAny: boolean
+): CombatChoreographyKind {
+  if (pacifiedAny) return 'pacify_ascend';
+  if (skill.type === 'bell') return 'bell_wave';
+  if (skill.type === 'lantern') return 'lantern_flare';
+  if (skill.type === 'curse' || skill.type === 'steal') return 'curse_siphon';
+  if (skill.type === 'feed') return 'feed_ink';
+  if (skill.type === 'guard' || skill.type === 'heal') return 'guard_mend';
+  if (
+    RANGED_CASTER_IDS.has(casterId) ||
+    skill.icon === 'orb' ||
+    (skill.icon === 'feather' && skill.targetType === 'all_enemies')
+  ) {
+    return 'ranged_orb';
+  }
+  return 'melee_slash';
+}
+
+function appendCombatBeat(
+  existingBeats: CombatActionBeat[] | undefined,
+  nextSeq: number,
+  beat: Omit<CombatActionBeat, 'id' | 'seq'>
+): { beats: CombatActionBeat[]; nextSeq: number } {
+  const full: CombatActionBeat = {
+    ...beat,
+    id: `beat_${nextSeq}`,
+    seq: nextSeq,
+  };
+  const merged = [...(existingBeats ?? []), full];
+  return {
+    beats: merged.length > 18 ? merged.slice(merged.length - 18) : merged,
+    nextSeq: nextSeq + 1,
+  };
+}
 
 const TRAVELER_NAMES: Record<TravelerId, string> = {
   ling: '鈴',
@@ -543,6 +585,8 @@ export function createCombatState(
     enemies,
     log,
     recentVfx: [],
+    actionBeats: [],
+    nextBeatSeq: 1,
     activeSynergies,
     bellRungThisTurn: false,
     yingBellSynergyCharged: false,
@@ -1304,6 +1348,12 @@ export function executePlayerSkill(
       break;
   }
 
+  const preEnemyDoneSet = new Set(
+    combat.enemies.filter((e) => e.defeated || e.pacified).map((e) => e.instanceId)
+  );
+  let resolvedBeatTargets: string[] = [];
+  let resolvedBeatTargetSide: CombatActionBeat['targetSide'] = 'enemy';
+
   // ---- ENEMY-TARGETED SKILLS ----
   if (skill.targetType === 'single_enemy' || skill.targetType === 'all_enemies') {
     const targets =
@@ -1313,6 +1363,8 @@ export function executePlayerSkill(
             const one = pickSingleEnemy();
             return one ? [one] : [];
           })();
+    resolvedBeatTargets = targets.map((t) => t.instanceId);
+    resolvedBeatTargetSide = skill.targetType === 'all_enemies' ? 'all_enemies' : 'enemy';
 
     const targetIdSet = new Set(targets.map((t) => t.instanceId));
     let totalStolenInk = 0;
@@ -1579,6 +1631,13 @@ export function executePlayerSkill(
         : skill.targetType === 'all_allies'
           ? activePartyIds.filter((id) => nextTravelers[id].ink > 0)
           : [pickSingleAlly()];
+    resolvedBeatTargets = [...allyTargets];
+    resolvedBeatTargetSide =
+      skill.targetType === 'self'
+        ? 'self'
+        : skill.targetType === 'all_allies'
+          ? 'all_allies'
+          : 'ally';
 
     const summaryParts: string[] = [];
 
@@ -1826,12 +1885,51 @@ export function executePlayerSkill(
       ? false
       : Boolean(combat.jiaoLanternSynergyCharged);
 
+  const newlyDefeatedEnemies = nextEnemies
+    .filter((e) => e.defeated && !preEnemyDoneSet.has(e.instanceId))
+    .map((e) => e.instanceId);
+  const newlyPacifiedEnemies = nextEnemies
+    .filter((e) => e.pacified && !preEnemyDoneSet.has(e.instanceId))
+    .map((e) => e.instanceId);
+
+  const skillDmgSum = vfx
+    .filter((ev) => ev.timestamp === now && (ev.kind === 'slash' || ev.kind === 'curse'))
+    .reduce((acc, ev) => acc + (ev.value ?? 0), 0);
+  const skillHealSum = vfx
+    .filter((ev) => ev.timestamp === now && ev.kind === 'heal')
+    .reduce((acc, ev) => acc + (ev.value ?? 0), 0);
+  const skillShieldSum = vfx
+    .filter((ev) => ev.timestamp === now && ev.kind === 'shield')
+    .reduce((acc, ev) => acc + (ev.value ?? 0), 0);
+
+  const appendedPlayerBeat = appendCombatBeat(combat.actionBeats, combat.nextBeatSeq ?? 1, {
+    actorSide: 'ally',
+    actorId: casterId,
+    targetSide: resolvedBeatTargetSide,
+    targetIds: resolvedBeatTargets,
+    choreography: classifyPlayerSkillChoreography(
+      casterId,
+      skill,
+      newlyPacifiedEnemies.length > 0
+    ),
+    label: skill.name,
+    totalDamage: skillDmgSum > 0 ? skillDmgSum : undefined,
+    shieldGain: skillShieldSum > 0 ? skillShieldSum : undefined,
+    inkHeal: skillHealSum > 0 ? skillHealSum : undefined,
+    defeatedTargetIds: newlyDefeatedEnemies.length > 0 ? newlyDefeatedEnemies : undefined,
+    pacifiedTargetIds: newlyPacifiedEnemies.length > 0 ? newlyPacifiedEnemies : undefined,
+    sacredGold: colorEvent === 'gold_return',
+    timestamp: now,
+  });
+
   const updatedCombat: CombatState = {
     ...combat,
     enemies: nextEnemies,
     actedTravelerIds: dedupeStrings([...combat.actedTravelerIds, casterId]) as TravelerId[],
     log,
     recentVfx: vfx,
+    actionBeats: appendedPlayerBeat.beats,
+    nextBeatSeq: appendedPlayerBeat.nextSeq,
     activeSynergies: getActiveSynergyIds(activePartyIds, nextTravelers),
     bellRungThisTurn:
       Boolean(combat.bellRungThisTurn) || skill.type === 'bell' || Boolean(effects.staggerBlankBeast),
@@ -1995,12 +2093,27 @@ export function executeFeedInk(
     );
   }
 
+  const feedBeat = appendCombatBeat(combat.actionBeats, combat.nextBeatSeq ?? 1, {
+    actorSide: 'ally',
+    actorId: casterId,
+    targetSide: 'enemy',
+    targetIds: [targetEnemyInstanceId],
+    choreography: pacifiedNow ? 'pacify_ascend' : 'feed_ink',
+    label: pacifiedNow ? '度化歸名' : '分墨餵養',
+    inkHeal: preview.inkCost,
+    pacifiedTargetIds: pacifiedNow ? [targetEnemyInstanceId] : undefined,
+    sacredGold: pacifiedNow,
+    timestamp: now,
+  });
+
   const updatedCombat: CombatState = {
     ...combat,
     enemies: nextEnemies,
     actedTravelerIds: dedupeStrings([...combat.actedTravelerIds, casterId]) as TravelerId[],
     log,
     recentVfx: vfx,
+    actionBeats: feedBeat.beats,
+    nextBeatSeq: feedBeat.nextSeq,
   };
 
   const finalized = advanceOrEndPlayerTurn(updatedCombat, nextTravelers, activePartyIds);
@@ -2067,11 +2180,25 @@ export function skipTravelerTurn(
     'neutral'
   );
 
+  const skipBeat = appendCombatBeat(combat.actionBeats, combat.nextBeatSeq ?? 1, {
+    actorSide: 'ally',
+    actorId: travelerId,
+    targetSide: 'self',
+    targetIds: [travelerId],
+    choreography: 'guard_mend',
+    label: '凝墨守勢',
+    shieldGain: 3,
+    inkHeal: recovered > 0 ? recovered : undefined,
+    timestamp: now,
+  });
+
   const updatedCombat: CombatState = {
     ...combat,
     actedTravelerIds: dedupeStrings([...combat.actedTravelerIds, travelerId]) as TravelerId[],
     log,
     recentVfx: vfx,
+    actionBeats: skipBeat.beats,
+    nextBeatSeq: skipBeat.nextSeq,
   };
 
   return {
@@ -2102,6 +2229,9 @@ export function executeEnemyTurn(
   const fadingStageChanged: FadingStageTransition[] = [];
   const now = Date.now();
   const runtime = encounterRuntimeCache.get(combat.encounterId);
+  let actionBeats = [...(combat.actionBeats ?? [])];
+  let nextBeatSeq = combat.nextBeatSeq ?? 1;
+  let currentBeatEvaded: string[] = [];
 
   const chooseTarget = (seedNum: number): TravelerId | null => {
     const living = activePartyIds.filter((id) => (nextTravelers[id]?.ink ?? 0) > 0);
@@ -2144,6 +2274,7 @@ export function executeEnemyTurn(
         'mercy'
       );
       soundCues.push('brush');
+      currentBeatEvaded.push(allyId);
       return 0;
     }
 
@@ -2158,6 +2289,7 @@ export function executeEnemyTurn(
           'mercy'
         );
         soundCues.push('brush');
+        currentBeatEvaded.push(allyId);
         return 0;
       }
     }
@@ -2283,11 +2415,21 @@ export function executeEnemyTurn(
     const livingAllies = activePartyIds.filter((id) => (nextTravelers[id]?.ink ?? 0) > 0);
     if (livingAllies.length === 0) return cycleIntent(updated);
 
+    currentBeatEvaded = [];
+    const preVfxLen = vfx.length;
+    let beatTargets: string[] = [];
+    let beatTargetSide: CombatActionBeat['targetSide'] = 'ally';
+    let beatChoreography: CombatChoreographyKind = 'melee_slash';
+
     switch (intent.type) {
       case 'drain_ink': {
         const targets = intent.targetAll
           ? livingAllies
           : [chooseTarget(combat.turn + eIdx)].filter((x): x is TravelerId => Boolean(x));
+        beatTargets = [...targets];
+        beatTargetSide = intent.targetAll ? 'all_allies' : 'ally';
+        beatChoreography =
+          intent.targetAll || updated.artId === 'torn_whisper' ? 'curse_siphon' : 'melee_slash';
         let totalDrained = 0;
         for (const tId of targets) {
           totalDrained += applyHitToAlly(tId, effectiveValue, updated.name, intent.label);
@@ -2303,6 +2445,9 @@ export function executeEnemyTurn(
         const targets = intent.targetAll
           ? livingAllies
           : [chooseTarget(combat.turn * 2 + eIdx)].filter((x): x is TravelerId => Boolean(x));
+        beatTargets = [...targets];
+        beatTargetSide = intent.targetAll ? 'all_allies' : 'ally';
+        beatChoreography = 'melee_slash';
         for (const tId of targets) {
           applyHitToAlly(tId, effectiveValue, updated.name, intent.label);
         }
@@ -2313,6 +2458,9 @@ export function executeEnemyTurn(
         const targets = intent.targetAll
           ? livingAllies
           : [chooseTarget(combat.turn * 3 + eIdx)].filter((x): x is TravelerId => Boolean(x));
+        beatTargets = [...targets];
+        beatTargetSide = intent.targetAll ? 'all_allies' : 'ally';
+        beatChoreography = 'curse_siphon';
         soundCues.push('whisper');
         for (const tId of targets) {
           applyHitToAlly(tId, effectiveValue, updated.name, intent.label, {
@@ -2326,6 +2474,9 @@ export function executeEnemyTurn(
         const targets = intent.targetAll
           ? livingAllies
           : [chooseTarget(combat.turn + eIdx + 1)].filter((x): x is TravelerId => Boolean(x));
+        beatTargets = [...targets];
+        beatTargetSide = intent.targetAll ? 'all_allies' : 'ally';
+        beatChoreography = 'curse_siphon';
         soundCues.push('curse');
         for (const tId of targets) {
           applyHitToAlly(tId, effectiveValue, updated.name, intent.label, {
@@ -2336,6 +2487,9 @@ export function executeEnemyTurn(
       }
 
       case 'conceal': {
+        beatTargets = [updated.instanceId];
+        beatTargetSide = 'self';
+        beatChoreography = 'guard_mend';
         updated.concealed = true;
         updated.shield += Math.max(4, effectiveValue);
         soundCues.push('whisper');
@@ -2349,6 +2503,9 @@ export function executeEnemyTurn(
       }
 
       case 'summon_mist': {
+        beatTargets = [...livingAllies];
+        beatTargetSide = 'all_allies';
+        beatChoreography = 'ranged_orb';
         updated.concealed = true;
         soundCues.push('whisper');
         const chillDmg = intent.targetAll
@@ -2361,6 +2518,9 @@ export function executeEnemyTurn(
       }
 
       case 'ward': {
+        beatTargets = [updated.instanceId];
+        beatTargetSide = 'self';
+        beatChoreography = 'guard_mend';
         updated.shield += effectiveValue;
         const mend = Math.max(2, Math.floor(effectiveValue * 0.35));
         updated.ink = clamp(updated.ink + mend, 1, updated.maxInk);
@@ -2377,11 +2537,17 @@ export function executeEnemyTurn(
       case 'ritual': {
         soundCues.push('whisper');
         if (intent.targetAll) {
+          beatTargets = [...livingAllies];
+          beatTargetSide = 'all_allies';
+          beatChoreography = 'ranged_orb';
           for (const tId of livingAllies) {
             applyHitToAlly(tId, effectiveValue, updated.name, intent.label);
           }
           updated.shield += 4;
         } else {
+          beatTargets = [updated.instanceId];
+          beatTargetSide = 'self';
+          beatChoreography = 'guard_mend';
           updated.shield += Math.max(4, Math.floor(effectiveValue * 0.6));
           const heal = Math.max(3, Math.floor(effectiveValue * 0.6));
           updated.ink = clamp(updated.ink + heal, 1, updated.maxInk);
@@ -2395,6 +2561,24 @@ export function executeEnemyTurn(
         break;
       }
     }
+
+    const enemyDmgDealt = vfx
+      .slice(preVfxLen)
+      .reduce((acc, ev) => acc + (ev.value ?? 0), 0);
+    const appendedEnemyBeat = appendCombatBeat(actionBeats, nextBeatSeq, {
+      actorSide: 'enemy',
+      actorId: updated.instanceId,
+      targetSide: beatTargetSide,
+      targetIds: beatTargets,
+      choreography: beatChoreography,
+      label: intent.label,
+      totalDamage: enemyDmgDealt > 0 ? enemyDmgDealt : undefined,
+      shieldGain: updated.shield > 0 ? updated.shield : undefined,
+      evadedTargetIds: currentBeatEvaded.length > 0 ? [...currentBeatEvaded] : undefined,
+      timestamp: now + eIdx * 10,
+    });
+    actionBeats = appendedEnemyBeat.beats;
+    nextBeatSeq = appendedEnemyBeat.nextSeq;
 
     return cycleIntent(updated);
   });
@@ -2447,6 +2631,8 @@ export function executeEnemyTurn(
       phase: 'victory',
       log,
       recentVfx: vfx,
+      actionBeats,
+      nextBeatSeq,
     };
     wonCombat.rewards = buildCombatRewards(wonCombat);
     return {
@@ -2466,6 +2652,8 @@ export function executeEnemyTurn(
         phase: 'defeat',
         log: appendLog(log, combat.turn, '旅人們的墨跡終究散盡，白紙再次陷入寂靜……', 'fading'),
         recentVfx: vfx,
+        actionBeats,
+        nextBeatSeq,
       },
       travelers: nextTravelers,
       soundCues: [...soundCues, 'whisper'],
@@ -2486,6 +2674,8 @@ export function executeEnemyTurn(
       enemies: nextEnemies,
       log,
       recentVfx: vfx,
+      actionBeats,
+      nextBeatSeq,
       activeSynergies: getActiveSynergyIds(activePartyIds, nextTravelers),
       bellRungThisTurn: false,
       lanternLitThisTurn: false,
