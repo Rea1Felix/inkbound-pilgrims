@@ -796,6 +796,7 @@ export interface CombatImpactEffect {
 
 export type CodexTab =
   | 'travelers'
+  | 'models'
   | 'names'
   | 'endings'
   | 'rules'
