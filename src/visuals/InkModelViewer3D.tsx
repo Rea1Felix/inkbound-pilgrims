@@ -6,21 +6,24 @@ import {
   ALL_ENEMY_SPECS,
   ALL_TRAVELER_SPECS,
   ALL_WORLD_LANDMARK_SPECS,
-  CombatArenaDirector,
-  SUMI_HEX,
-  animateInkModel,
-  applyFadingStageToModel,
   buildInkModel,
+} from '../models3d/registry';
+import { CombatArenaDirector, type ArenaCalloutState } from '../models3d/combatVfx3d';
+import { animateInkModel, applyFadingStageToModel } from '../models3d/rigAnimator';
+import {
+  SUMI_HEX,
   createSumiPalette,
-  downloadGlbInBrowser,
-  exportInkModelToGlbBytes,
-  type ArenaCalloutState,
-  type BuiltInkModel,
-  type InkModelCategory,
-  type ModelAnimState,
-  type ModelMeshStats,
-  type ModelRenderMode,
-} from '../models3d';
+  disposeInkModel,
+  disposeSumiPalette,
+  type SumiPalette,
+} from '../models3d/sumiMaterials';
+import type {
+  BuiltInkModel,
+  InkModelCategory,
+  ModelAnimState,
+  ModelMeshStats,
+  ModelRenderMode,
+} from '../models3d/types';
 import {
   FADING_STAGE_META,
   type ActiveColorEvent,
@@ -52,23 +55,6 @@ export interface InkModelViewer3DProps {
   zoomMultiplier?: number;
   onStatsReady?: (stats: ModelMeshStats) => void;
   className?: string;
-}
-
-function disposeObjectTree(root: THREE.Object3D): void {
-  root.traverse((obj) => {
-    const mesh = obj as THREE.Mesh;
-    if (mesh.isMesh && mesh.geometry) {
-      mesh.geometry.dispose();
-    }
-  });
-}
-
-function disposePalette(palette: ReturnType<typeof createSumiPalette>): void {
-  Object.values(palette).forEach((mat) => {
-    if (mat && typeof mat.dispose === 'function') {
-      mat.dispose();
-    }
-  });
 }
 
 function buildDuelExchangeBeat(
@@ -204,10 +190,32 @@ export const InkModelViewer3D: React.FC<InkModelViewer3DProps> = ({
     reducedMotion,
   };
 
-  const builtRef = useRef<{
+  const onStatsReadyRef = useRef(onStatsReady);
+  onStatsReadyRef.current = onStatsReady;
+
+  const hostRef = useRef<{
+    renderer: THREE.WebGLRenderer;
+    scene: THREE.Scene;
+    camera: THREE.PerspectiveCamera;
+    contentGroup: THREE.Group;
+  } | null>(null);
+
+  const runtimeRef = useRef<{
     primary: BuiltInkModel;
     opponent: BuiltInkModel | null;
-    palette: ReturnType<typeof createSumiPalette>;
+    director: CombatArenaDirector | null;
+    palette: SumiPalette;
+    vfxGroup: THREE.Group;
+    canDuel: boolean;
+    category: InkModelCategory;
+    modelId: string;
+    allyKey: string;
+    enemyKey: string;
+    duelStepIdx: number;
+    duelSeq: number;
+    idleCooldown: number;
+    lastCalloutKey: string;
+    cleanup: () => void;
   } | null>(null);
 
   useEffect(() => {
@@ -232,6 +240,7 @@ export const InkModelViewer3D: React.FC<InkModelViewer3DProps> = ({
       return;
     }
 
+    setWebglFailed(false);
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.setClearColor(SUMI_HEX.xuanPaper, 0);
@@ -255,18 +264,159 @@ export const InkModelViewer3D: React.FC<InkModelViewer3DProps> = ({
     rimLight.position.set(-3.2, 2.4, -3.0);
     scene.add(rimLight);
 
+    const contentGroup = new THREE.Group();
+    scene.add(contentGroup);
+    hostRef.current = { renderer, scene, camera, contentGroup };
+
+    const syncSize = () => {
+      if (!container) return;
+      const w = Math.max(120, container.clientWidth);
+      const h = Math.max(100, container.clientHeight);
+      renderer.setSize(w, h, false);
+      camera.aspect = w / h;
+      camera.updateProjectionMatrix();
+    };
+    syncSize();
+
+    const resizeObserver =
+      typeof ResizeObserver !== 'undefined' ? new ResizeObserver(syncSize) : null;
+    resizeObserver?.observe(container);
+
+    let rafId = 0;
+    const startMs = performance.now();
+    let prevMs = startMs;
+    const orbitCamPos = new THREE.Vector3();
+    const orbitLookAt = new THREE.Vector3();
+
+    const tick = (nowMs: number) => {
+      const dt = Math.min(0.05, (nowMs - prevMs) / 1000);
+      prevMs = nowMs;
+      const elapsed = (nowMs - startMs) / 1000;
+      const live = livePropsRef.current;
+      const orb = orbitRef.current;
+      const rt = runtimeRef.current;
+
+      if (rt) {
+        if (live.autoRotate && !live.reducedMotion && !orb.dragging && !rt.canDuel) {
+          orb.yaw += dt * 0.38;
+        }
+
+        const dist = orb.baseRadius * orb.zoom;
+        const cosP = Math.cos(orb.pitch);
+        orbitCamPos.set(
+          Math.sin(orb.yaw) * cosP * dist,
+          orb.targetY + Math.sin(orb.pitch) * dist,
+          Math.cos(orb.yaw) * cosP * dist
+        );
+        orbitLookAt.set(0, orb.targetY, 0);
+
+        if (rt.canDuel && rt.director && rt.opponent) {
+          const frame = rt.director.step(dt, orbitCamPos, orbitLookAt, live.reducedMotion);
+          if (!frame.isPlayingBeat) {
+            rt.idleCooldown -= dt;
+            if (rt.idleCooldown <= 0) {
+              rt.director.enqueueBeat(
+                buildDuelExchangeBeat(rt.duelStepIdx, rt.category, rt.modelId, rt.duelSeq)
+              );
+              rt.duelStepIdx += 1;
+              rt.duelSeq += 1;
+              rt.idleCooldown = 0.28;
+            }
+          }
+
+          const allyModel = rt.category === 'traveler' ? rt.primary : rt.opponent;
+          const enemyModel = rt.category === 'traveler' ? rt.opponent : rt.primary;
+          const allyStage = rt.category === 'traveler' ? live.stage : 'vivid';
+          const enemyStage = rt.category === 'enemy' ? live.stage : 'vivid';
+
+          const allyPose = frame.actors.get(rt.allyKey);
+          if (allyPose) {
+            allyModel.root.position.copy(allyPose.position);
+            allyModel.root.rotation.y = allyPose.yaw;
+            allyModel.root.scale.setScalar(allyPose.scale);
+            animateInkModel(
+              allyModel,
+              allyPose.anim,
+              allyStage,
+              elapsed,
+              0,
+              live.reducedMotion,
+              allyPose.animProgress
+            );
+          }
+
+          const enemyPose = frame.actors.get(rt.enemyKey);
+          if (enemyPose) {
+            enemyModel.root.position.copy(enemyPose.position);
+            enemyModel.root.rotation.y = enemyPose.yaw;
+            enemyModel.root.scale.setScalar(enemyPose.scale);
+            animateInkModel(
+              enemyModel,
+              enemyPose.anim,
+              enemyStage,
+              elapsed,
+              0.5,
+              live.reducedMotion,
+              enemyPose.animProgress
+            );
+          }
+
+          const cKey = frame.callout
+            ? `${frame.callout.actorSide}:${frame.callout.label}:${frame.callout.impactText ?? ''}`
+            : '';
+          if (cKey !== rt.lastCalloutKey) {
+            rt.lastCalloutKey = cKey;
+            setDuelCallout(frame.callout);
+          }
+
+          if (orb.dragging) {
+            camera.position.copy(orbitCamPos);
+            camera.lookAt(orbitLookAt);
+          } else {
+            camera.position.copy(frame.camera.position);
+            camera.lookAt(frame.camera.lookAt);
+          }
+        } else {
+          animateInkModel(rt.primary, live.anim, live.stage, elapsed, 0, live.reducedMotion);
+          camera.position.copy(orbitCamPos);
+          camera.lookAt(orbitLookAt);
+        }
+
+        renderer.render(scene, camera);
+      }
+
+      rafId = window.requestAnimationFrame(tick);
+    };
+
+    rafId = window.requestAnimationFrame(tick);
+
+    return () => {
+      window.cancelAnimationFrame(rafId);
+      resizeObserver?.disconnect();
+      runtimeRef.current?.cleanup();
+      hostRef.current = null;
+      renderer.dispose();
+      renderer.forceContextLoss();
+      container.innerHTML = '';
+    };
+  }, []);
+
+  useEffect(() => {
+    const host = hostRef.current;
+    if (!host) return;
+
     const palette = createSumiPalette(livePropsRef.current.colorEvent);
     const primary = buildInkModel(category, modelId, palette, {
       cloakPatchCount,
       sourceTravelerId,
       colorEvent: livePropsRef.current.colorEvent,
     });
-    scene.add(primary.root);
+    host.contentGroup.add(primary.root);
 
     let opponent: BuiltInkModel | null = null;
     let director: CombatArenaDirector | null = null;
     const vfxGroup = new THREE.Group();
-    scene.add(vfxGroup);
+    host.contentGroup.add(vfxGroup);
 
     const allyKey = category !== 'enemy' ? `ally:${modelId}` : 'ally:ying';
     const enemyKey = category !== 'enemy' ? 'enemy:spar_foe' : `enemy:${modelId}`;
@@ -283,7 +433,7 @@ export const InkModelViewer3D: React.FC<InkModelViewer3DProps> = ({
           colorEvent: livePropsRef.current.colorEvent,
         });
       }
-      scene.add(opponent.root);
+      host.contentGroup.add(opponent.root);
 
       director = new CombatArenaDirector(vfxGroup, palette);
       const allyHome = new THREE.Vector3(-1.42, 0, 0.08);
@@ -339,8 +489,6 @@ export const InkModelViewer3D: React.FC<InkModelViewer3DProps> = ({
       setDuelCallout(null);
     }
 
-    builtRef.current = { primary, opponent, palette };
-
     applyFadingStageToModel(
       primary,
       palette,
@@ -358,148 +506,55 @@ export const InkModelViewer3D: React.FC<InkModelViewer3DProps> = ({
       );
     }
 
-    if (onStatsReady) {
-      onStatsReady(primary.stats);
-    }
-
-    const syncSize = () => {
-      if (!container) return;
-      const w = Math.max(120, container.clientWidth);
-      const h = Math.max(100, container.clientHeight);
-      renderer.setSize(w, h, false);
-      camera.aspect = w / h;
-      camera.updateProjectionMatrix();
-    };
-    syncSize();
-
-    const resizeObserver =
-      typeof ResizeObserver !== 'undefined' ? new ResizeObserver(syncSize) : null;
-    resizeObserver?.observe(container);
-
-    let rafId = 0;
-    const startMs = performance.now();
-    let prevMs = startMs;
     let duelStepIdx = 0;
     let duelSeq = 1;
-    let idleCooldown = 0.22;
-    let lastCalloutKey = '';
-
     if (canDuel && director) {
       director.enqueueBeat(buildDuelExchangeBeat(0, category, modelId, 1));
       duelStepIdx = 1;
       duelSeq = 2;
     }
 
-    const tick = (nowMs: number) => {
-      const dt = Math.min(0.05, (nowMs - prevMs) / 1000);
-      prevMs = nowMs;
-      const elapsed = (nowMs - startMs) / 1000;
-      const live = livePropsRef.current;
-      const orb = orbitRef.current;
-
-      if (live.autoRotate && !live.reducedMotion && !orb.dragging && !canDuel) {
-        orb.yaw += dt * 0.38;
+    let cleanedUp = false;
+    const cleanup = () => {
+      if (cleanedUp) return;
+      cleanedUp = true;
+      if (runtimeRef.current?.cleanup === cleanup) {
+        runtimeRef.current = null;
       }
-
-      const dist = orb.baseRadius * orb.zoom;
-      const cosP = Math.cos(orb.pitch);
-      const orbitCamPos = new THREE.Vector3(
-        Math.sin(orb.yaw) * cosP * dist,
-        orb.targetY + Math.sin(orb.pitch) * dist,
-        Math.cos(orb.yaw) * cosP * dist
-      );
-      const orbitLookAt = new THREE.Vector3(0, orb.targetY, 0);
-
-      if (canDuel && director && opponent) {
-        const frame = director.step(dt, orbitCamPos, orbitLookAt, live.reducedMotion);
-        if (!frame.isPlayingBeat) {
-          idleCooldown -= dt;
-          if (idleCooldown <= 0) {
-            director.enqueueBeat(buildDuelExchangeBeat(duelStepIdx, category, modelId, duelSeq));
-            duelStepIdx += 1;
-            duelSeq += 1;
-            idleCooldown = 0.28;
-          }
-        }
-
-        const allyModel = category === 'traveler' ? primary : opponent;
-        const enemyModel = category === 'traveler' ? opponent : primary;
-        const allyStage = category === 'traveler' ? live.stage : 'vivid';
-        const enemyStage = category === 'enemy' ? live.stage : 'vivid';
-
-        const allyPose = frame.actors.get(allyKey);
-        if (allyPose) {
-          allyModel.root.position.copy(allyPose.position);
-          allyModel.root.rotation.y = allyPose.yaw;
-          allyModel.root.scale.setScalar(allyPose.scale);
-          animateInkModel(
-            allyModel,
-            allyPose.anim,
-            allyStage,
-            elapsed,
-            0,
-            live.reducedMotion,
-            allyPose.animProgress
-          );
-        }
-
-        const enemyPose = frame.actors.get(enemyKey);
-        if (enemyPose) {
-          enemyModel.root.position.copy(enemyPose.position);
-          enemyModel.root.rotation.y = enemyPose.yaw;
-          enemyModel.root.scale.setScalar(enemyPose.scale);
-          animateInkModel(
-            enemyModel,
-            enemyPose.anim,
-            enemyStage,
-            elapsed,
-            0.5,
-            live.reducedMotion,
-            enemyPose.animProgress
-          );
-        }
-
-        const cKey = frame.callout
-          ? `${frame.callout.actorSide}:${frame.callout.label}:${frame.callout.impactText ?? ''}`
-          : '';
-        if (cKey !== lastCalloutKey) {
-          lastCalloutKey = cKey;
-          setDuelCallout(frame.callout);
-        }
-
-        if (orb.dragging) {
-          camera.position.copy(orbitCamPos);
-          camera.lookAt(orbitLookAt);
-        } else {
-          camera.position.copy(frame.camera.position);
-          camera.lookAt(frame.camera.lookAt);
-        }
-      } else {
-        animateInkModel(primary, live.anim, live.stage, elapsed, 0, live.reducedMotion);
-        camera.position.copy(orbitCamPos);
-        camera.lookAt(orbitLookAt);
-      }
-
-      renderer.render(scene, camera);
-      rafId = window.requestAnimationFrame(tick);
-    };
-
-    rafId = window.requestAnimationFrame(tick);
-
-    return () => {
-      window.cancelAnimationFrame(rafId);
-      resizeObserver?.disconnect();
-      builtRef.current = null;
+      host.contentGroup.remove(primary.root);
+      if (opponent) host.contentGroup.remove(opponent.root);
+      host.contentGroup.remove(vfxGroup);
       director?.dispose();
-      disposeObjectTree(primary.root);
-      if (opponent) disposeObjectTree(opponent.root);
-      disposePalette(palette);
-      renderer.dispose();
+      disposeInkModel(primary.root, palette);
+      if (opponent) disposeInkModel(opponent.root, palette);
+      disposeSumiPalette(palette);
     };
-  }, [category, modelId, cloakPatchCount, sourceTravelerId, canDuel, duelOpponentId, onStatsReady]);
+
+    runtimeRef.current = {
+      primary,
+      opponent,
+      director,
+      palette,
+      vfxGroup,
+      canDuel,
+      category,
+      modelId,
+      allyKey,
+      enemyKey,
+      duelStepIdx,
+      duelSeq,
+      idleCooldown: 0.22,
+      lastCalloutKey: '',
+      cleanup,
+    };
+
+    onStatsReadyRef.current?.(primary.stats);
+
+    return cleanup;
+  }, [category, modelId, cloakPatchCount, sourceTravelerId, canDuel, duelOpponentId]);
 
   useEffect(() => {
-    const current = builtRef.current;
+    const current = runtimeRef.current;
     if (!current) return;
     applyFadingStageToModel(current.primary, current.palette, stage, renderMode, colorEvent);
     if (current.opponent) {
@@ -687,18 +742,23 @@ export const InkModelStudioPanel: React.FC<InkModelStudioPanelProps> = ({
     inkAudio.unlock();
     inkAudio.play('brush');
     setExporting(true);
+    let palette: SumiPalette | null = null;
+    let built: BuiltInkModel | null = null;
     try {
-      const palette = createSumiPalette(colorEvent);
-      const built = buildInkModel(category, activeSpec.id, palette, {
+      const { downloadGlbInBrowser, exportInkModelToGlbBytes } = await import(
+        '../models3d/glbExporter'
+      );
+      palette = createSumiPalette(colorEvent);
+      built = buildInkModel(category, activeSpec.id, palette, {
         cloakPatchCount: effectivePatchCount,
         sourceTravelerId: echoSourceId,
         colorEvent,
       });
       const bytes = await exportInkModelToGlbBytes(built);
       downloadGlbInBrowser(bytes, `inkbound-${category}-${activeSpec.id}.glb`);
-      disposeObjectTree(built.root);
-      disposePalette(palette);
     } finally {
+      if (built) disposeInkModel(built.root, palette ?? undefined);
+      if (palette) disposeSumiPalette(palette);
       setExporting(false);
     }
   };

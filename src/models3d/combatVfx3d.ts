@@ -182,6 +182,30 @@ function fighterMatchesIds(fighter: FighterInternal, ids: string[] | undefined):
   return ids.includes(fighter.id) || ids.includes(fighter.key);
 }
 
+function isFriendlyOrSelfBeat(beat: CombatActionBeat): boolean {
+  if (beat.targetSide === 'self') return true;
+  if (beat.actorSide === 'ally') {
+    return beat.targetSide === 'ally' || beat.targetSide === 'all_allies';
+  }
+  return beat.targetSide === 'enemy' || beat.targetSide === 'all_enemies';
+}
+
+export function isOffensiveBeat(beat: CombatActionBeat): boolean {
+  if (isFriendlyOrSelfBeat(beat)) return false;
+  if (
+    beat.choreography === 'melee_slash' ||
+    beat.choreography === 'ranged_orb' ||
+    beat.choreography === 'curse_siphon' ||
+    beat.choreography === 'bell_wave'
+  ) {
+    return true;
+  }
+  if (beat.choreography === 'lantern_flare') {
+    return (beat.totalDamage ?? 0) > 0;
+  }
+  return false;
+}
+
 function buildImpactCalloutText(beat: CombatActionBeat): string | undefined {
   const parts: string[] = [];
   const evadedCount = beat.evadedTargetIds?.length ?? 0;
@@ -346,8 +370,8 @@ export class CombatArenaDirector {
     }
   }
 
-  enqueueBeat(beat: CombatActionBeat): void {
-    if (beat.seq > this.lastSeenSeq) {
+  enqueueBeat(beat: CombatActionBeat, options?: { trackSequence?: boolean }): void {
+    if (options?.trackSequence && beat.seq > this.lastSeenSeq) {
       this.lastSeenSeq = beat.seq;
     }
     this.beatQueue.push(beat);
@@ -555,7 +579,6 @@ export class CombatArenaDirector {
       if (
         fighterMatchesIds(fighter, b.defeatedTargetIds) ||
         fighterMatchesIds(fighter, b.pacifiedTargetIds) ||
-        (b.choreography === 'pacify_ascend' && this.activeBeat.targetKeys.includes(fighter.key)) ||
         (this.externallyGoneKeys.has(fighter.key) &&
           this.activeBeat.targetKeys.includes(fighter.key))
       ) {
@@ -571,7 +594,7 @@ export class CombatArenaDirector {
         return true;
       }
       if (
-        (b.choreography === 'pacify_ascend' || this.externallyGoneKeys.has(fighter.key)) &&
+        this.externallyGoneKeys.has(fighter.key) &&
         (b.targetIds.includes(fighter.id) ||
           b.targetIds.includes(fighter.key) ||
           (b.targetSide === 'all_enemies' && fighter.side === 'enemy') ||
@@ -871,12 +894,7 @@ export class CombatArenaDirector {
     onHitStopTriggered: () => void
   ): void {
     const { beat } = runtime;
-    const isOffensive =
-      beat.choreography === 'melee_slash' ||
-      beat.choreography === 'ranged_orb' ||
-      beat.choreography === 'curse_siphon' ||
-      beat.choreography === 'bell_wave' ||
-      (beat.choreography === 'lantern_flare' && (beat.totalDamage ?? 0) > 0);
+    const isOffensive = isOffensiveBeat(beat);
 
     const anyBossTarget = targets.some((t) => t.isBoss);
 
@@ -1015,9 +1033,11 @@ export class CombatArenaDirector {
         this.spawnGroundShockwaveRing(target.homePos, 0.22, 0.92, 0.4, true);
       }
 
-      const isPacified =
-        fighterMatchesIds(target, beat.pacifiedTargetIds) ||
-        beat.choreography === 'pacify_ascend';
+      const hasExplicitPacifiedIds =
+        Array.isArray(beat.pacifiedTargetIds) && beat.pacifiedTargetIds.length > 0;
+      const isPacified = hasExplicitPacifiedIds
+        ? fighterMatchesIds(target, beat.pacifiedTargetIds)
+        : beat.choreography === 'pacify_ascend' && this.externallyGoneKeys.has(target.key);
       const isDefeated = fighterMatchesIds(target, beat.defeatedTargetIds);
 
       if (isPacified) {
@@ -1044,7 +1064,9 @@ export class CombatArenaDirector {
       ) {
         this.triggerFighterDissolve(
           target,
-          beat.choreography === 'feed_ink' ? 'pacify' : 'defeat',
+          beat.choreography === 'feed_ink' || beat.choreography === 'pacify_ascend'
+            ? 'pacify'
+            : 'defeat',
           target.homePos,
           runtime.attackDir,
           Boolean(beat.sacredGold),
@@ -1491,14 +1513,18 @@ export class CombatArenaDirector {
       };
     }
 
-    const hasOffensiveImpact =
-      beat.choreography === 'melee_slash' ||
-      beat.choreography === 'ranged_orb' ||
-      beat.choreography === 'curse_siphon' ||
-      beat.choreography === 'bell_wave' ||
-      (beat.choreography === 'lantern_flare' && (beat.totalDamage ?? 0) > 0);
+    const hasOffensiveImpact = isOffensiveBeat(beat);
 
     if (!hasOffensiveImpact) {
+      if (isFriendlyOrSelfBeat(beat)) {
+        const pulse = Math.sin(postP * Math.PI);
+        return {
+          position: home,
+          yaw,
+          scale: 1 + 0.032 * pulse,
+          anim: 'idle',
+        };
+      }
       return { position: home, yaw, scale: 1, anim: 'idle' };
     }
 

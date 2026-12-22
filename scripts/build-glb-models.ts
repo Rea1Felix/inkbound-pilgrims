@@ -16,6 +16,8 @@ import {
 const currentDir = dirname(fileURLToPath(import.meta.url));
 const projectRoot = resolve(currentDir, '..');
 const writeGlbFiles = process.argv.includes('--export');
+const rawBasePath = process.env.VITE_BASE_PATH ?? '/';
+const normalizedBasePath = rawBasePath.endsWith('/') ? rawBasePath : `${rawBasePath}/`;
 
 function assertCleanGeometry(root: THREE.Object3D, modelId: string): THREE.Box3 {
   root.updateMatrixWorld(true);
@@ -87,9 +89,10 @@ async function main(): Promise<void> {
       );
     }
 
-    const relativeGlbPath = `/assets/models/${spec.kind}/${spec.id}.glb`;
+    const diskRelativePath = `assets/models/${spec.kind}/${spec.id}.glb`;
+    const publicGlbPath = `${normalizedBasePath}${diskRelativePath}`;
     if (writeGlbFiles) {
-      const diskPath = resolve(projectRoot, 'public', relativeGlbPath.slice(1));
+      const diskPath = resolve(projectRoot, 'public', diskRelativePath);
       mkdirSync(dirname(diskPath), { recursive: true });
       writeFileSync(diskPath, glbBytes);
     }
@@ -99,7 +102,7 @@ async function main(): Promise<void> {
       kind: spec.kind,
       name: spec.name,
       subtitle: spec.subtitle,
-      glbPath: relativeGlbPath,
+      glbPath: publicGlbPath,
       byteLength: glbBytes.byteLength,
       vertices: built.stats.vertices,
       triangles: built.stats.triangles,
@@ -128,8 +131,6 @@ async function main(): Promise<void> {
   };
 
   if (writeGlbFiles) {
-    const manifestPath = resolve(projectRoot, 'src/models3d/manifest.json');
-    writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`, 'utf8');
     const publicManifestPath = resolve(projectRoot, 'public/assets/models/manifest.json');
     mkdirSync(dirname(publicManifestPath), { recursive: true });
     writeFileSync(publicManifestPath, `${JSON.stringify(manifest, null, 2)}\n`, 'utf8');

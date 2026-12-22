@@ -33,9 +33,6 @@ jobs:
       - name: Setup Pages
         uses: actions/configure-pages@v5
 
-      - name: Export 3D GLB assets
-        run: npm run models:export
-
       - name: Build for GitHub Pages
         env:
           VITE_BASE_PATH: /inkbound-pilgrims/

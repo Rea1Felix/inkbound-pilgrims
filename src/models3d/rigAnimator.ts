@@ -2,7 +2,19 @@ import * as THREE from 'three';
 import type { ActiveColorEvent, FadingStage } from '../types/game';
 import { COMBAT_CLIP_DURATIONS, evaluateCombatRigPose } from './combatClips';
 import { SUMI_HEX, type SumiPalette } from './sumiMaterials';
-import type { BuiltInkModel, ModelAnimState, ModelRenderMode } from './types';
+import type { BuiltInkModel, ModelAnimState, ModelRenderMode, RigSockets } from './types';
+
+const inkMassSetCache = new WeakMap<RigSockets, { len: number; set: Set<THREE.Mesh> }>();
+
+function getInkMassMeshSet(sockets: RigSockets): Set<THREE.Mesh> {
+  const cached = inkMassSetCache.get(sockets);
+  if (cached && cached.len === sockets.inkMassMeshes.length) {
+    return cached.set;
+  }
+  const set = new Set(sockets.inkMassMeshes);
+  inkMassSetCache.set(sockets, { len: sockets.inkMassMeshes.length, set });
+  return set;
+}
 
 export function applyFadingStageToModel(
   model: BuiltInkModel,
@@ -12,6 +24,7 @@ export function applyFadingStageToModel(
   colorEvent: ActiveColorEvent = 'none'
 ): void {
   const { sockets } = model;
+  const inkMassSet = getInkMassMeshSet(sockets);
 
   const showFaces = stage === 'vivid' || stage === 'pale';
   const showEyes = stage !== 'missing' && stage !== 'white';
@@ -41,12 +54,13 @@ export function applyFadingStageToModel(
 
     const baseMat = (mesh.userData.baseMaterial as THREE.Material | undefined) ?? mesh.material;
     if (isGhostWhite) {
+      mesh.material = palette.paperFace;
       mesh.visible = false;
       return;
     }
 
     mesh.visible = true;
-    if (isHollowOutline && sockets.inkMassMeshes.includes(mesh)) {
+    if (isHollowOutline && inkMassSet.has(mesh)) {
       mesh.material = palette.paperFace;
     } else {
       mesh.material = baseMat;
@@ -55,7 +69,13 @@ export function applyFadingStageToModel(
 
   if (isGhostWhite && renderMode === 'sumi_npr') {
     for (const outline of sockets.outlineMeshes) {
-      if (outline.parent) outline.parent.visible = true;
+      if (outline.parent) {
+        const parentMesh = outline.parent as THREE.Mesh;
+        if (parentMesh.isMesh) {
+          parentMesh.material = palette.paperFace;
+        }
+        outline.parent.visible = true;
+      }
       outline.visible = true;
     }
   }

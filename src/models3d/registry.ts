@@ -1,4 +1,9 @@
 import type { EnemyArtId, MapNodeType, TravelerId } from '../types/game';
+import {
+  ENEMY_MODEL_ORDER,
+  TRAVELER_MODEL_ORDER,
+  WORLD_LANDMARK_ORDER,
+} from './catalog';
 import { TRAVELER_MODEL_SPECS, buildTravelerModel } from './characterModels';
 import { ENEMY_MODEL_SPECS, buildEnemyModel } from './enemyModels';
 import type { SumiPalette } from './sumiMaterials';
@@ -13,42 +18,7 @@ import type {
 } from './types';
 import { WORLD_LANDMARK_SPECS, buildWorldLandmarkModel } from './worldModels';
 
-export const TRAVELER_MODEL_ORDER: TravelerId[] = [
-  'ling',
-  'yu',
-  'yuan',
-  'haiweng',
-  'tuo',
-  'ying',
-  'shou',
-  'deng',
-  'zhou',
-  'jiao',
-  'zhong',
-];
-
-export const ENEMY_MODEL_ORDER: EnemyArtId[] = [
-  'faceless_walker',
-  'ink_leech',
-  'torn_whisper',
-  'hollow_pilgrim',
-  'cult_acolyte',
-  'skull_elder_haiweng',
-  'unnamed_titan',
-  'well_keeper_shou',
-  'faded_echo',
-];
-
-export const WORLD_LANDMARK_ORDER: MapNodeType[] = [
-  'station',
-  'wasteland',
-  'ruined_village',
-  'market',
-  'cult_territory',
-  'unwritten',
-  'camp',
-  'well',
-];
+export { ENEMY_MODEL_ORDER, TRAVELER_MODEL_ORDER, WORLD_LANDMARK_ORDER };
 
 export const ALL_TRAVELER_SPECS: TravelerModelSpec[] = TRAVELER_MODEL_ORDER.map(
   (id) => TRAVELER_MODEL_SPECS[id]

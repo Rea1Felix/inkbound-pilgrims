@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react';
 import {
   CloakPatch,
   CodexModalProps,
@@ -12,9 +12,14 @@ import {
   TravelerId,
 } from '../types/game';
 import { CODEX_LORE_ENTRIES, ENDINGS, STORY_ACTS, TRAVELER_LIST, TRAVELERS } from '../data';
-import { ALL_INK_MODEL_SPECS, type InkModelCategory } from '../models3d';
-import { CloakPatchCanvas, FadingPortrait, InkModelStudioPanel, InkSymbol } from '../visuals';
+import { TOTAL_INK_MODEL_COUNT } from '../models3d/catalog';
+import type { InkModelCategory } from '../models3d/types';
+import { CloakPatchCanvas, FadingPortrait, InkSymbol } from '../visuals';
 import { inkAudio } from '../audio/inkAudio';
+
+const LazyInkModelStudioPanel = lazy(() =>
+  import('../visuals/InkModelViewer3D').then((m) => ({ default: m.InkModelStudioPanel }))
+);
 
 const ENDING_ORDER: EndingId[] = ['delivery', 'cult', 'companionship', 'faded'];
 const FADING_STAGES: FadingStage[] = ['vivid', 'pale', 'missing', 'outline', 'white'];
@@ -224,7 +229,7 @@ export const CodexModal: React.FC<CodexModalProps> = ({
                 className={`camp-tab ${tab === 'models' ? 'camp-tab--active' : ''}`}
                 onClick={() => switchTab('models')}
               >
-                立體墨模 ({ALL_INK_MODEL_SPECS.length})
+                立體墨模 ({TOTAL_INK_MODEL_COUNT})
               </button>
               <button
                 type="button"
@@ -277,11 +282,19 @@ export const CodexModal: React.FC<CodexModalProps> = ({
         {/* Body */}
         <div className="codex-body">
           {tab === 'models' && (
-            <InkModelStudioPanel
-              state={state}
-              initialCategory={studioTarget.category}
-              initialModelId={studioTarget.modelId}
-            />
+            <Suspense
+              fallback={
+                <div className="ink-model-fallback" style={{ height: 352 }}>
+                  <span>正在載入 3D 水墨立體工坊…</span>
+                </div>
+              }
+            >
+              <LazyInkModelStudioPanel
+                state={state}
+                initialCategory={studioTarget.category}
+                initialModelId={studioTarget.modelId}
+              />
+            </Suspense>
           )}
 
           {/* TAB 1: 11 TRAVELERS */}

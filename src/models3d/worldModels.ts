@@ -3106,7 +3106,7 @@ export function buildWorldLandmarkModel(
   sockets.cloakPivot = cloakPivot;
 
   let sacredGoldMat = palette.sacredGold;
-  if (options?.colorEvent !== undefined) {
+  if (options?.colorEvent !== undefined && spec.sacredRole === 'gold_well') {
     sacredGoldMat = palette.sacredGold.clone();
     const isGold = options.colorEvent === 'gold_return';
     sacredGoldMat.color.setHex(isGold ? SUMI_HEX.sacredGold : SUMI_HEX.inkDeep);
@@ -3115,7 +3115,7 @@ export function buildWorldLandmarkModel(
   }
 
   let sacredGreenMat = palette.sacredGreen;
-  if (options?.colorEvent !== undefined) {
+  if (options?.colorEvent !== undefined && spec.sacredRole === 'green_sprout') {
     sacredGreenMat = palette.sacredGreen.clone();
     const isGreen = options.colorEvent === 'green_sprout';
     sacredGreenMat.color.setHex(isGreen ? SUMI_HEX.sacredGreen : SUMI_HEX.inkCharcoal);

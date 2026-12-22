@@ -196,3 +196,49 @@ export function buildBrushOutlineMesh(
   sourceMesh.add(outlineMesh);
   return outlineMesh;
 }
+
+export function disposeSumiPalette(palette: SumiPalette): void {
+  Object.values(palette).forEach((mat) => {
+    if (mat && typeof mat.dispose === 'function') {
+      mat.dispose();
+    }
+  });
+}
+
+export function disposeInkModel(root: THREE.Object3D, palette?: SumiPalette): void {
+  const paletteMaterials = new Set<THREE.Material>(
+    palette ? (Object.values(palette) as THREE.Material[]) : []
+  );
+  const disposedGeometries = new Set<THREE.BufferGeometry>();
+  const disposedMaterials = new Set<THREE.Material>();
+
+  const maybeDisposeMaterial = (mat: unknown): void => {
+    if (!mat) return;
+    if (Array.isArray(mat)) {
+      for (const item of mat) {
+        maybeDisposeMaterial(item);
+      }
+      return;
+    }
+    const candidate = mat as THREE.Material;
+    if (
+      typeof candidate.dispose === 'function' &&
+      !paletteMaterials.has(candidate) &&
+      !disposedMaterials.has(candidate)
+    ) {
+      candidate.dispose();
+      disposedMaterials.add(candidate);
+    }
+  };
+
+  root.traverse((obj) => {
+    const mesh = obj as THREE.Mesh;
+    if (!mesh.isMesh) return;
+    if (mesh.geometry && !disposedGeometries.has(mesh.geometry)) {
+      mesh.geometry.dispose();
+      disposedGeometries.add(mesh.geometry);
+    }
+    maybeDisposeMaterial(mesh.material);
+    maybeDisposeMaterial(mesh.userData?.baseMaterial);
+  });
+}

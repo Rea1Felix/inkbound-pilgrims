@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   FACTION_META,
   FactionId,
@@ -13,8 +13,12 @@ import {
   getReachableNodeIds,
   getScoutPreview,
 } from '../engine/mapGenerator';
-import { FadingPortrait, InkModelViewer3D, InkSymbol, NamelessLetterArt } from '../visuals';
+import { FadingPortrait, InkSymbol, NamelessLetterArt } from '../visuals';
 import { inkAudio } from '../audio/inkAudio';
+
+const LazyInkModelViewer3D = lazy(() =>
+  import('../visuals/InkModelViewer3D').then((m) => ({ default: m.InkModelViewer3D }))
+);
 
 const FACTION_ORDER: FactionId[] = ['couriers', 'cult', 'merchants', 'monks'];
 
@@ -557,15 +561,17 @@ export const RouteMapView: React.FC<RouteMapViewProps> = ({
                 onClick={() => onOpenCodex('models')}
                 title="開啟 3D 立體墨模工坊檢視地標建模"
               >
-                <InkModelViewer3D
-                  category="landmark"
-                  modelId={previewNode.type}
-                  colorEvent={state.activeColorEvent}
-                  interactive={false}
-                  autoRotate={!reducedMotion}
-                  reducedMotion={reducedMotion}
-                  height={76}
-                />
+                <Suspense fallback={<div className="ink-model-fallback" style={{ height: 76 }} />}>
+                  <LazyInkModelViewer3D
+                    category="landmark"
+                    modelId={previewNode.type}
+                    colorEvent={state.activeColorEvent}
+                    interactive={false}
+                    autoRotate={!reducedMotion}
+                    reducedMotion={reducedMotion}
+                    height={76}
+                  />
+                </Suspense>
               </button>
               <div style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 4 }}>
                 <div className="map-scout-header">

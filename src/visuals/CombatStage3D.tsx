@@ -3,20 +3,24 @@ import * as THREE from 'three';
 import { inkAudio } from '../audio/inkAudio';
 import { TRAVELERS } from '../data';
 import { getFadingStage } from '../engine';
+import { buildTravelerModel } from '../models3d/characterModels';
 import {
   CombatArenaDirector,
-  SUMI_HEX,
-  animateInkModel,
-  applyFadingStageToModel,
-  buildEnemyModel,
-  buildTravelerModel,
-  buildWorldLandmarkModel,
-  createSumiPalette,
   type ArenaCalloutState,
   type ArenaFighterRegistration,
-  type BuiltInkModel,
-} from '../models3d';
+} from '../models3d/combatVfx3d';
+import { buildEnemyModel } from '../models3d/enemyModels';
+import { animateInkModel, applyFadingStageToModel } from '../models3d/rigAnimator';
+import {
+  SUMI_HEX,
+  createSumiPalette,
+  disposeInkModel,
+  disposeSumiPalette,
+} from '../models3d/sumiMaterials';
+import type { BuiltInkModel } from '../models3d/types';
+import { buildWorldLandmarkModel } from '../models3d/worldModels';
 import type {
+  ActiveColorEvent,
   CombatActionBeat,
   CombatChoreographyKind,
   CombatState,
@@ -32,15 +36,6 @@ export interface CombatStage3DProps {
   activeTravelerId: TravelerId | null;
   selectedEnemyId: string | null;
   onSelectEnemy?: (enemyInstanceId: string) => void;
-}
-
-function disposeTree(root: THREE.Object3D): void {
-  root.traverse((obj) => {
-    const mesh = obj as THREE.Mesh;
-    if (mesh.isMesh && mesh.geometry) {
-      mesh.geometry.dispose();
-    }
-  });
 }
 
 function createInkRingMesh(innerR: number, outerR: number, dashed = false): THREE.Mesh {
@@ -128,6 +123,7 @@ export const CombatStage3D: React.FC<CombatStage3DProps> = ({
       return;
     }
 
+    setWebglUnavailable(false);
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.setClearColor(SUMI_HEX.xuanPaper, 0);
@@ -163,6 +159,7 @@ export const CombatStage3D: React.FC<CombatStage3DProps> = ({
     backdrop.root.position.set(0, -0.04, -2.58);
     backdrop.root.scale.setScalar(1.22);
     scene.add(backdrop.root);
+    let lastBackdropColorEvent: ActiveColorEvent | null = null;
 
     const vfxGroup = new THREE.Group();
     scene.add(vfxGroup);
@@ -182,6 +179,8 @@ export const CombatStage3D: React.FC<CombatStage3DProps> = ({
       key: string;
       model: BuiltInkModel;
       ring: THREE.Mesh;
+      lastStage: FadingStage | null;
+      lastColorEvent: ActiveColorEvent | null;
     }> = [];
 
     liveRef.current.state.activePartyIds.forEach((id, idx) => {
@@ -198,7 +197,14 @@ export const CombatStage3D: React.FC<CombatStage3DProps> = ({
       scene.add(ring);
 
       const key = `ally:${id}`;
-      allyActors.push({ id, key, model, ring });
+      allyActors.push({
+        id,
+        key,
+        model,
+        ring,
+        lastStage: null,
+        lastColorEvent: null,
+      });
       fighterRegs.push({
         key,
         side: 'ally',
@@ -219,6 +225,8 @@ export const CombatStage3D: React.FC<CombatStage3DProps> = ({
       key: string;
       model: BuiltInkModel;
       ring: THREE.Mesh;
+      lastStage: FadingStage | null;
+      lastColorEvent: ActiveColorEvent | null;
     }> = [];
 
     liveRef.current.combat.enemies.forEach((enemy, idx) => {
@@ -241,7 +249,14 @@ export const CombatStage3D: React.FC<CombatStage3DProps> = ({
       scene.add(ring);
 
       const key = `enemy:${enemy.instanceId}`;
-      enemyActors.push({ instanceId: enemy.instanceId, key, model, ring });
+      enemyActors.push({
+        instanceId: enemy.instanceId,
+        key,
+        model,
+        ring,
+        lastStage: null,
+        lastColorEvent: null,
+      });
       fighterRegs.push({
         key,
         side: 'enemy',
@@ -337,13 +352,16 @@ export const CombatStage3D: React.FC<CombatStage3DProps> = ({
         setCallout(frame.callout);
       }
 
-      applyFadingStageToModel(
-        backdrop,
-        palette,
-        'vivid',
-        'sumi_npr',
-        curState.activeColorEvent
-      );
+      if (lastBackdropColorEvent !== curState.activeColorEvent) {
+        applyFadingStageToModel(
+          backdrop,
+          palette,
+          'vivid',
+          'sumi_npr',
+          curState.activeColorEvent
+        );
+        lastBackdropColorEvent = curState.activeColorEvent;
+      }
       animateInkModel(backdrop, 'idle', 'vivid', elapsed, 0, reduced);
 
       allyActors.forEach((actor, idx) => {
@@ -358,13 +376,17 @@ export const CombatStage3D: React.FC<CombatStage3DProps> = ({
           actor.model.root.position.copy(pose.position);
           actor.model.root.rotation.y = pose.yaw;
           actor.model.root.scale.setScalar(pose.scale);
-          applyFadingStageToModel(
-            actor.model,
-            palette,
-            stage,
-            'sumi_npr',
-            curState.activeColorEvent
-          );
+          if (actor.lastStage !== stage || actor.lastColorEvent !== curState.activeColorEvent) {
+            applyFadingStageToModel(
+              actor.model,
+              palette,
+              stage,
+              'sumi_npr',
+              curState.activeColorEvent
+            );
+            actor.lastStage = stage;
+            actor.lastColorEvent = curState.activeColorEvent;
+          }
           animateInkModel(
             actor.model,
             pose.anim,
@@ -403,13 +425,20 @@ export const CombatStage3D: React.FC<CombatStage3DProps> = ({
           actor.model.root.position.copy(pose.position);
           actor.model.root.rotation.y = pose.yaw;
           actor.model.root.scale.setScalar(pose.scale);
-          applyFadingStageToModel(
-            actor.model,
-            palette,
-            enemyStage,
-            'sumi_npr',
-            curState.activeColorEvent
-          );
+          if (
+            actor.lastStage !== enemyStage ||
+            actor.lastColorEvent !== curState.activeColorEvent
+          ) {
+            applyFadingStageToModel(
+              actor.model,
+              palette,
+              enemyStage,
+              'sumi_npr',
+              curState.activeColorEvent
+            );
+            actor.lastStage = enemyStage;
+            actor.lastColorEvent = curState.activeColorEvent;
+          }
           animateInkModel(
             actor.model,
             eState.staggered && pose.anim === 'idle' ? 'hurt' : pose.anim,
@@ -442,21 +471,21 @@ export const CombatStage3D: React.FC<CombatStage3DProps> = ({
       renderer.domElement.removeEventListener('click', onCanvasClick);
       directorRef.current = null;
       director.dispose();
-      disposeTree(backdrop.root);
+      disposeInkModel(backdrop.root, palette);
       allyActors.forEach((a) => {
-        disposeTree(a.model.root);
+        disposeInkModel(a.model.root, palette);
         a.ring.geometry.dispose();
         (a.ring.material as THREE.Material).dispose();
       });
       enemyActors.forEach((e) => {
-        disposeTree(e.model.root);
+        disposeInkModel(e.model.root, palette);
         e.ring.geometry.dispose();
         (e.ring.material as THREE.Material).dispose();
       });
-      Object.values(palette).forEach((m) => {
-        if (m && typeof m.dispose === 'function') m.dispose();
-      });
+      disposeSumiPalette(palette);
       renderer.dispose();
+      renderer.forceContextLoss();
+      container.innerHTML = '';
     };
   }, [currentNodeType, partyRosterKey, enemyRosterKey]);
 

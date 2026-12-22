@@ -1,12 +1,23 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { Suspense, lazy, useEffect, useMemo, useState } from 'react';
 import {
   FADING_STAGE_META,
   TitleScreenProps,
   TravelerId,
 } from '../types/game';
 import { STORY_ACTS, TRAVELERS } from '../data';
-import { FadingPortrait, InkModelViewer3D, InkSymbol } from '../visuals';
+import { FadingPortrait, InkSymbol } from '../visuals';
 import { inkAudio } from '../audio/inkAudio';
+
+const LazyInkModelViewer3D = lazy(() =>
+  import('../visuals/InkModelViewer3D').then((m) => ({ default: m.InkModelViewer3D }))
+);
+
+function hasWebGLSupport(): boolean {
+  return (
+    typeof window !== 'undefined' &&
+    ('WebGL2RenderingContext' in window || 'WebGLRenderingContext' in window)
+  );
+}
 
 const SHOWCASE_ORDER: TravelerId[] = ['yu', 'deng', 'ling', 'yuan', 'jiao'];
 
@@ -25,7 +36,9 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
 }) => {
   const [selectedId, setSelectedId] = useState<TravelerId>('ling');
   const [confirmReset, setConfirmReset] = useState(false);
-  const [showcaseMode, setShowcaseMode] = useState<'duel' | '3d' | '2d'>('duel');
+  const [showcaseMode, setShowcaseMode] = useState<'duel' | '3d' | '2d'>(() =>
+    hasWebGLSupport() ? 'duel' : '2d'
+  );
 
   const reducedMotion = Boolean(state.settings?.reducedMotion);
 
@@ -309,20 +322,28 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
 
           {(showcaseMode === 'duel' || showcaseMode === '3d') && (
             <div className="title-3d-stage-card ink-frame--soft">
-              <InkModelViewer3D
-                category="traveler"
-                modelId={selectedId}
-                stage={
-                  showcaseTravelers.find((t) => t.id === selectedId)?.unlocked
-                    ? 'vivid'
-                    : 'missing'
+              <Suspense
+                fallback={
+                  <div className="ink-model-fallback" style={{ height: 236 }}>
+                    <span>正在展開 3D 水墨演武台…</span>
+                  </div>
                 }
-                anim="attack_melee"
-                duelMode={showcaseMode === 'duel'}
-                autoRotate={!reducedMotion}
-                reducedMotion={reducedMotion}
-                height={236}
-              />
+              >
+                <LazyInkModelViewer3D
+                  category="traveler"
+                  modelId={selectedId}
+                  stage={
+                    showcaseTravelers.find((t) => t.id === selectedId)?.unlocked
+                      ? 'vivid'
+                      : 'missing'
+                  }
+                  anim="attack_melee"
+                  duelMode={showcaseMode === 'duel'}
+                  autoRotate={!reducedMotion}
+                  reducedMotion={reducedMotion}
+                  height={236}
+                />
+              </Suspense>
               <div className="title-3d-pilgrim-tabs" role="list" aria-label="切換 3D 預覽旅人">
                 {showcaseTravelers.map(({ id, def, unlocked }) => (
                   <button

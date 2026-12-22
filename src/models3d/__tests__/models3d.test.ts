@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { ENCOUNTERS, ENEMIES, TRAVELER_LIST, TRAVELERS } from '../../data';
 import {
   createCombatState,
@@ -7,7 +7,7 @@ import {
   executeEnemyTurn,
   executePlayerSkill,
 } from '../../engine';
-import type { TravelerId, TravelerState } from '../../types/game';
+import type { CombatActionBeat, TravelerId, TravelerState } from '../../types/game';
 import {
   ALL_ENEMY_SPECS,
   ALL_INK_MODEL_SPECS,
@@ -16,6 +16,7 @@ import {
   ALL_WORLD_LANDMARK_SPECS,
   CombatArenaDirector,
   SUMI_HEX,
+  TOTAL_INK_MODEL_COUNT,
   animateInkModel,
   applyFadingStageToModel,
   buildEnemyModel,
@@ -23,7 +24,10 @@ import {
   buildTravelerModel,
   buildWorldLandmarkModel,
   createSumiPalette,
+  disposeInkModel,
+  disposeSumiPalette,
   exportInkModelToGlbBytes,
+  isOffensiveBeat,
   isValidGlbHeader,
 } from '../index';
 
@@ -262,5 +266,307 @@ describe('3D Sumi-Ink Character, Enemy, World Modeling & Fighting Choreography P
 
     director.dispose();
     expect(vfxGroup.children).toHaveLength(0);
+  });
+
+  it('renders stage="white" as paper-filled outlines and clears stale wireframe/clay materials on mode switch', () => {
+    expect(TOTAL_INK_MODEL_COUNT).toBe(ALL_INK_MODEL_SPECS.length);
+    const palette = createSumiPalette('none');
+    const ying = buildTravelerModel('ying', palette);
+
+    applyFadingStageToModel(ying, palette, 'vivid', 'sumi_npr', 'none');
+    applyFadingStageToModel(ying, palette, 'white', 'sumi_npr', 'none');
+
+    expect(ying.sockets.eyeMeshes.every((e) => !e.visible)).toBe(true);
+    expect(ying.sockets.facialFeatures.every((f) => !f.visible)).toBe(true);
+    expect(ying.sockets.outlineMeshes.every((o) => o.visible)).toBe(true);
+    for (const outline of ying.sockets.outlineMeshes) {
+      const parent = outline.parent as THREE.Mesh | null;
+      expect(parent?.visible).toBe(true);
+      expect(parent?.material).toBe(palette.paperFace);
+    }
+
+    applyFadingStageToModel(ying, palette, 'white', 'wireframe', 'none');
+    applyFadingStageToModel(ying, palette, 'white', 'clay', 'none');
+    applyFadingStageToModel(ying, palette, 'white', 'sumi_npr', 'none');
+
+    ying.root.traverse((obj) => {
+      const mesh = obj as THREE.Mesh;
+      if (!mesh.isMesh || !mesh.visible) return;
+      if (mesh.userData.isOutline) {
+        expect(mesh.material).toBe(palette.outline);
+      } else {
+        expect(mesh.material).toBe(palette.paperFace);
+        expect(mesh.material).not.toBe(palette.wireframe);
+        expect(mesh.material).not.toBe(palette.clay);
+      }
+    });
+
+    disposeInkModel(ying.root, palette);
+    disposeSumiPalette(palette);
+  });
+
+  it('keeps manual replay enqueueBeat isolated from syncBeats sequence watermarks', () => {
+    const vfxGroup = new THREE.Group();
+    const palette = createSumiPalette('none');
+    const director = new CombatArenaDirector(vfxGroup, palette);
+    director.setFighters([
+      {
+        key: 'ally:ying',
+        side: 'ally',
+        id: 'ying',
+        homePos: new THREE.Vector3(-1.92, 0, 0.2),
+        homeYaw: Math.PI * 0.38,
+      },
+      {
+        key: 'enemy:e1',
+        side: 'enemy',
+        id: 'e1',
+        homePos: new THREE.Vector3(1.96, 0, 0.2),
+        homeYaw: -Math.PI * 0.38,
+      },
+    ]);
+
+    const defCam = new THREE.Vector3(0, 1.92, 6.28);
+    const defLook = new THREE.Vector3(0, 0.86, -0.22);
+    const makeBeat = (seq: number, label: string): CombatActionBeat => ({
+      id: `beat_${seq}`,
+      seq,
+      actorSide: 'ally',
+      actorId: 'ying',
+      targetSide: 'enemy',
+      targetIds: ['e1'],
+      choreography: 'melee_slash',
+      label,
+      totalDamage: 6,
+      timestamp: 1000 + seq,
+    });
+
+    const history = [makeBeat(1, '第一式'), makeBeat(2, '第二式'), makeBeat(3, '第三式')];
+    director.syncBeats(history, true);
+
+    director.enqueueBeat({
+      ...history[2],
+      id: 'replay_900001',
+      seq: 900_001,
+      label: '重播第三式',
+    });
+
+    const duringReplay = director.step(0.05, defCam, defLook, false);
+    expect(duringReplay.isPlayingBeat).toBe(true);
+    expect(duringReplay.callout?.label).toBe('重播第三式');
+
+    const withNewBeat = [...history, makeBeat(4, '第四式')];
+    director.syncBeats(withNewBeat, false);
+
+    const seenLabels = new Set<string>();
+    for (let i = 0; i < 120; i += 1) {
+      const frame = director.step(0.04, defCam, defLook, false);
+      if (frame.callout?.label) seenLabels.add(frame.callout.label);
+    }
+
+    expect(seenLabels.has('重播第三式')).toBe(true);
+    expect(seenLabels.has('第四式')).toBe(true);
+    expect(seenLabels.has('第一式')).toBe(false);
+    expect(seenLabels.has('第二式')).toBe(false);
+
+    director.syncBeats(withNewBeat, false);
+    const idleAfter = director.step(0.04, defCam, defLook, false);
+    expect(idleAfter.isPlayingBeat).toBe(false);
+    expect(idleAfter.callout).toBeNull();
+
+    director.dispose();
+    disposeSumiPalette(palette);
+  });
+
+  it('treats Ling ally-healing bell_wave (ling_warm_chime) as non-offensive without hurt knockback', () => {
+    const party: TravelerId[] = ['ling', 'ying', 'yuan'];
+    const travelers = buildTestTravelers();
+    travelers.ying.ink = Math.max(1, travelers.ying.maxInk - 8);
+    const encounter = Object.values(ENCOUNTERS)[0];
+    const initial = createCombatState(
+      encounter,
+      ENEMIES,
+      party,
+      createInitialMetaProgress(),
+      1
+    );
+
+    const warmChime = TRAVELERS.ling.skills.find((s) => s.id === 'ling_warm_chime');
+    expect(warmChime).toBeDefined();
+    const res = executePlayerSkill(
+      { ...initial, activeTravelerIndex: 0 },
+      travelers,
+      party,
+      'ling',
+      warmChime!
+    );
+    const healBeat = res.combat.actionBeats![0];
+    expect(healBeat.choreography).toBe('bell_wave');
+    expect(healBeat.targetSide).toBe('all_allies');
+    expect(isOffensiveBeat(healBeat)).toBe(false);
+
+    const bellCall = TRAVELERS.ling.skills.find((s) => s.id === 'ling_bell_call');
+    expect(bellCall).toBeDefined();
+    const attackRes = executePlayerSkill(
+      { ...initial, activeTravelerIndex: 0 },
+      travelers,
+      party,
+      'ling',
+      bellCall!,
+      initial.enemies[0].instanceId
+    );
+    expect(isOffensiveBeat(attackRes.combat.actionBeats![0])).toBe(true);
+
+    const vfxGroup = new THREE.Group();
+    const palette = createSumiPalette('none');
+    const director = new CombatArenaDirector(vfxGroup, palette);
+    const yingHome = new THREE.Vector3(-3.12, 0, -0.16);
+    const yuanHome = new THREE.Vector3(-4.22, 0, 0.44);
+    director.setFighters([
+      {
+        key: 'ally:ling',
+        side: 'ally',
+        id: 'ling',
+        homePos: new THREE.Vector3(-1.92, 0, 0.52),
+        homeYaw: Math.PI * 0.38,
+      },
+      {
+        key: 'ally:ying',
+        side: 'ally',
+        id: 'ying',
+        homePos: yingHome.clone(),
+        homeYaw: Math.PI * 0.38,
+      },
+      {
+        key: 'ally:yuan',
+        side: 'ally',
+        id: 'yuan',
+        homePos: yuanHome.clone(),
+        homeYaw: Math.PI * 0.38,
+      },
+    ]);
+
+    director.enqueueBeat(healBeat);
+    const defCam = new THREE.Vector3(0, 1.92, 6.28);
+    const defLook = new THREE.Vector3(0, 0.86, -0.22);
+
+    for (let i = 0; i < 45; i += 1) {
+      const f = director.step(0.03, defCam, defLook, false);
+      expect(f.hitStopActive).toBe(false);
+      const yingPose = f.actors.get('ally:ying')!;
+      const yuanPose = f.actors.get('ally:yuan')!;
+      expect(yingPose.anim).not.toBe('hurt');
+      expect(yuanPose.anim).not.toBe('hurt');
+      expect(yingPose.position.distanceTo(yingHome)).toBeLessThan(0.001);
+      expect(yuanPose.position.distanceTo(yuanHome)).toBeLessThan(0.001);
+    }
+
+    director.dispose();
+    disposeSumiPalette(palette);
+  });
+
+  it('dissolves only explicitly pacified targets on pacify_ascend and preserves survivors on replay', () => {
+    const vfxGroup = new THREE.Group();
+    const palette = createSumiPalette('none');
+    const director = new CombatArenaDirector(vfxGroup, palette);
+    director.setFighters([
+      {
+        key: 'ally:deng',
+        side: 'ally',
+        id: 'deng',
+        homePos: new THREE.Vector3(-1.92, 0, 0.2),
+        homeYaw: Math.PI * 0.38,
+      },
+      {
+        key: 'enemy:e_alive',
+        side: 'enemy',
+        id: 'e_alive',
+        homePos: new THREE.Vector3(1.96, 0, 0.4),
+        homeYaw: -Math.PI * 0.38,
+      },
+      {
+        key: 'enemy:e_pacified',
+        side: 'enemy',
+        id: 'e_pacified',
+        homePos: new THREE.Vector3(3.18, 0, -0.2),
+        homeYaw: -Math.PI * 0.38,
+      },
+    ]);
+
+    const defCam = new THREE.Vector3(0, 1.92, 6.28);
+    const defLook = new THREE.Vector3(0, 0.86, -0.22);
+
+    const aoePacifyBeat: CombatActionBeat = {
+      id: 'beat_1',
+      seq: 1,
+      actorSide: 'ally',
+      actorId: 'deng',
+      targetSide: 'all_enemies',
+      targetIds: ['e_alive', 'e_pacified'],
+      choreography: 'pacify_ascend',
+      label: '微火度化',
+      pacifiedTargetIds: ['e_pacified'],
+      sacredGold: true,
+      timestamp: 2000,
+    };
+
+    director.syncBeats([aoePacifyBeat], false);
+    director.markExternallyGone(new Set(['enemy:e_pacified']));
+
+    for (let i = 0; i < 80; i += 1) {
+      const frame = director.step(0.03, defCam, defLook, false);
+      expect(frame.actors.get('enemy:e_alive')?.visible).toBe(true);
+    }
+    expect(director.step(0.03, defCam, defLook, false).actors.get('enemy:e_pacified')?.visible).toBe(
+      false
+    );
+
+    director.enqueueBeat({
+      ...aoePacifyBeat,
+      id: 'replay_900001',
+      seq: 900_001,
+      pacifiedTargetIds: undefined,
+      defeatedTargetIds: undefined,
+    });
+
+    for (let i = 0; i < 80; i += 1) {
+      const frame = director.step(0.03, defCam, defLook, false);
+      expect(frame.actors.get('enemy:e_alive')?.visible).toBe(true);
+      expect(frame.actors.get('enemy:e_pacified')?.visible).toBe(false);
+    }
+
+    director.dispose();
+    disposeSumiPalette(palette);
+  });
+
+  it('clones sacred landmark materials only when needed and disposes cloned baseMaterials cleanly', () => {
+    const palette = createSumiPalette('none');
+    const goldCloneSpy = vi.spyOn(palette.sacredGold, 'clone');
+    const greenCloneSpy = vi.spyOn(palette.sacredGreen, 'clone');
+
+    const station = buildWorldLandmarkModel('station', palette, { colorEvent: 'gold_return' });
+    expect(goldCloneSpy).not.toHaveBeenCalled();
+    expect(greenCloneSpy).not.toHaveBeenCalled();
+
+    const well = buildWorldLandmarkModel('well', palette, { colorEvent: 'gold_return' });
+    expect(goldCloneSpy).toHaveBeenCalledTimes(1);
+    expect(greenCloneSpy).not.toHaveBeenCalled();
+
+    const clonedSacredMat = well.sockets.sacredMeshes[0].mesh.userData
+      .baseMaterial as THREE.Material;
+    expect(clonedSacredMat).not.toBe(palette.sacredGold);
+
+    const clonedDisposeSpy = vi.spyOn(clonedSacredMat, 'dispose');
+    const paletteGoldDisposeSpy = vi.spyOn(palette.sacredGold, 'dispose');
+
+    applyFadingStageToModel(well, palette, 'vivid', 'wireframe', 'gold_return');
+    disposeInkModel(well.root, palette);
+    disposeInkModel(station.root, palette);
+
+    expect(clonedDisposeSpy).toHaveBeenCalledTimes(1);
+    expect(paletteGoldDisposeSpy).not.toHaveBeenCalled();
+
+    disposeSumiPalette(palette);
+    expect(paletteGoldDisposeSpy).toHaveBeenCalledTimes(1);
   });
 });
