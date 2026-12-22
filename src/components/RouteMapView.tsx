@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   FACTION_META,
   FactionId,
@@ -15,6 +15,10 @@ import {
 } from '../engine/mapGenerator';
 import { FadingPortrait, InkSymbol, NamelessLetterArt } from '../visuals';
 import { inkAudio } from '../audio/inkAudio';
+
+const LazyInkModelViewer3D = lazy(() =>
+  import('../visuals/InkModelViewer3D').then((m) => ({ default: m.InkModelViewer3D }))
+);
 
 const FACTION_ORDER: FactionId[] = ['couriers', 'cult', 'merchants', 'monks'];
 
@@ -550,41 +554,61 @@ export const RouteMapView: React.FC<RouteMapViewProps> = ({
         {/* 羽's Scout Preview Panel */}
         <div className="ink-frame--soft map-scout-panel" aria-live="polite">
           {previewNode && previewScout ? (
-            <>
-              <div className="map-scout-header">
-                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-                  <InkSymbol id={MAP_NODE_META[previewNode.type].symbol} size={15} />
-                  <span>{previewNode.name}</span>
-                </span>
-                <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
-                  {previewTravelCost && reachableSet.has(previewNode.id) && (
-                    <span className="seal-stamp" style={{ fontSize: '0.7rem' }}>
-                      耗墨 {previewTravelCost.totalCost}
-                    </span>
-                  )}
-                  <span className="seal-stamp seal-stamp--pale" style={{ fontSize: '0.7rem' }}>
-                    {previewScout.dangerLabel}
+            <div className="map-scout-with-3d">
+              <button
+                type="button"
+                className="map-scout-3d-thumb"
+                onClick={() => onOpenCodex('models')}
+                title="開啟 3D 立體墨模工坊檢視地標建模"
+              >
+                <Suspense fallback={<div className="ink-model-fallback" style={{ height: 76 }} />}>
+                  <LazyInkModelViewer3D
+                    category="landmark"
+                    modelId={previewNode.type}
+                    colorEvent={state.activeColorEvent}
+                    interactive={false}
+                    autoRotate={!reducedMotion}
+                    reducedMotion={reducedMotion}
+                    height={76}
+                  />
+                </Suspense>
+              </button>
+              <div style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 4 }}>
+                <div className="map-scout-header">
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                    <InkSymbol id={MAP_NODE_META[previewNode.type].symbol} size={15} />
+                    <span>{previewNode.name}</span>
                   </span>
-                </div>
-              </div>
-
-              <div className="map-scout-body">
-                {previewScout.hasScout ? (
-                  <div className="map-scout-yu-tip">
-                    <strong>【羽・斥候預見】</strong>
-                    {previewScout.hintText}
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
+                    {previewTravelCost && reachableSet.has(previewNode.id) && (
+                      <span className="seal-stamp" style={{ fontSize: '0.7rem' }}>
+                        耗墨 {previewTravelCost.totalCost}
+                      </span>
+                    )}
+                    <span className="seal-stamp seal-stamp--pale" style={{ fontSize: '0.7rem' }}>
+                      {previewScout.dangerLabel}
+                    </span>
                   </div>
-                ) : (
-                  <span>{previewScout.hintText}</span>
+                </div>
+
+                <div className="map-scout-body">
+                  {previewScout.hasScout ? (
+                    <div className="map-scout-yu-tip">
+                      <strong>【羽・斥候預見】</strong>
+                      {previewScout.hintText}
+                    </div>
+                  ) : (
+                    <span>{previewScout.hintText}</span>
+                  )}
+                </div>
+
+                {previewTravelCost && previewTravelCost.reasons.length > 0 && reachableSet.has(previewNode.id) && (
+                  <div style={{ fontSize: '0.71rem', color: 'var(--ink-mid)' }}>
+                    減耗生效：{previewTravelCost.reasons.join(' · ')}
+                  </div>
                 )}
               </div>
-
-              {previewTravelCost && previewTravelCost.reasons.length > 0 && reachableSet.has(previewNode.id) && (
-                <div style={{ fontSize: '0.71rem', color: 'var(--ink-mid)' }}>
-                  減耗生效：{previewTravelCost.reasons.join(' · ')}
-                </div>
-              )}
-            </>
+            </div>
           ) : (
             <div className="map-scout-body">
               將游標移至前方節點以預覽路途耗墨與見聞。

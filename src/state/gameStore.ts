@@ -605,7 +605,7 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
     if (state.screen !== 'combat' || !state.combat || state.combat.phase !== 'enemy_turn') {
       return;
     }
-    const delayMs = state.settings.reducedMotion ? 220 : 520;
+    const delayMs = state.settings.reducedMotion ? 220 : 920;
     const timer = window.setTimeout(() => {
       setState((prev) => {
         if (!prev.combat || prev.combat.phase !== 'enemy_turn') return prev;

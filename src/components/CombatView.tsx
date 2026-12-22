@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   CombatEnemyState,
   CombatViewProps,
@@ -22,6 +22,10 @@ import {
 } from '../engine';
 import { EnemyInkArt, FadingPortrait, InkSymbol } from '../visuals';
 import { inkAudio } from '../audio/inkAudio';
+
+const LazyCombatStage3D = lazy(() =>
+  import('../visuals/CombatStage3D').then((m) => ({ default: m.CombatStage3D }))
+);
 
 const TARGET_LABELS: Record<SkillTargetType, string> = {
   single_enemy: '單敵',
@@ -89,6 +93,7 @@ export const CombatView: React.FC<CombatViewProps> = ({
   const [pendingAllySkill, setPendingAllySkill] = useState<SkillDefinition | null>(null);
   const [hoveredSkill, setHoveredSkill] = useState<SkillDefinition | null>(null);
   const [hoveringFeed, setHoveringFeed] = useState<boolean>(false);
+  const [show3DStage, setShow3DStage] = useState<boolean>(true);
   const logContainerRef = useRef<HTMLElement | null>(null);
 
   const livingEnemies = useMemo(
@@ -362,6 +367,19 @@ export const CombatView: React.FC<CombatViewProps> = ({
             </div>
           )}
 
+          <button
+            type="button"
+            className={`ink-btn ink-btn--sm ${show3DStage ? 'ink-btn--primary' : 'ink-btn--ghost'}`}
+            onClick={() => {
+              inkAudio.play('brush');
+              setShow3DStage((v) => !v);
+            }}
+            aria-pressed={show3DStage}
+          >
+            <InkSymbol id="eye" size={13} />
+            <span>{show3DStage ? '立體戰場：啟' : '立體戰場：閉'}</span>
+          </button>
+
           <span className="seal-stamp">第 {combat.turn} 回合</span>
           <span className="seal-stamp seal-stamp--pale">
             {combat.phase === 'player_turn'
@@ -374,6 +392,32 @@ export const CombatView: React.FC<CombatViewProps> = ({
           </span>
         </div>
       </header>
+
+      {show3DStage && (
+        <Suspense
+          fallback={
+            <div
+              className="combat-3d-diorama-wrap"
+              style={{ minHeight: 160, display: 'grid', placeItems: 'center' }}
+            >
+              <span style={{ fontSize: '0.8rem', color: 'var(--ink-pale)' }}>
+                正在展開 3D 水墨演武場…
+              </span>
+            </div>
+          }
+        >
+          <LazyCombatStage3D
+            state={state}
+            combat={combat}
+            activeTravelerId={activeTravelerId}
+            selectedEnemyId={selectedEnemy?.instanceId ?? null}
+            onSelectEnemy={(id) => {
+              inkAudio.play('brush');
+              setSelectedEnemyId(id);
+            }}
+          />
+        </Suspense>
+      )}
 
       {/* CENTER 3v3 INK STAGE */}
       <div className="combat-stage">
